@@ -3,7 +3,7 @@ import { errorText } from './lib/messages.js';
 import {organiseCollection,organiseTabs,applyCollectionOrganisation} from './lib/collection-ai.js';
 import {tabArrangement} from './lib/tab-arrangement.js';
 import {variedColour} from './lib/website-groups.js';
-import { repairParkedTabs } from './lib/parked.js';
+import { repairParkedTabs, shouldRepairParkedForAction } from './lib/parked.js';
 import { validColor, randomCollectionColor } from './lib/colors.js';
 import { groupAndSortCollection } from './lib/collection-arrangement.js';
 import { placeCollectionItems, syncCollectionOrder } from './lib/collection-order.js';
@@ -38,7 +38,7 @@ import {applyLibraryPlan} from './lib/library-plan.js';
 import { prepareNotion, prepareNotionLibrary, notionStep } from './lib/notion.js';
 import { sanitizeSettings } from './lib/settings.js';
 import { recoveryLog } from './lib/portable.js';
-import { capture, preview, invalidatePreviews, trimPreviews } from './lib/previews.js';
+import { capture, preview, invalidatePreviews, maybeTrimPreviews } from './lib/previews.js';
 import { favicon } from './lib/favicons.js';
 import { openSwitcher, openSwitcherPopup, isOverlaySender, forgetOverlay } from './lib/overlay.js';
 import { PROTOCOL } from './lib/version.js';
@@ -1229,9 +1229,9 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       ) {
         changed();
         db.trimJournal().catch(() => {});
-        if (['resume', 'resume-run', 'switch', 'timeline-restore', 'recover', 'collection-version-restore'].includes(message.action)) {
-          runParkedRepair().catch(() => {});
-        }
+      }
+      if (shouldRepairParkedForAction(message.action)) {
+        runParkedRepair().catch(() => {});
       }
     },
     (error) => respond({ ok: false, error: errorText(error) }),
@@ -1301,12 +1301,7 @@ async function runParkedRepair() {
   return parkedRepairRun;
 }
 runParkedRepair().catch(() => {});
-db.getState()
-  .then((s) => {
-    if (s.settings.previewCapture)
-      return trimPreviews(s.settings.previewLimitMB * 1024 * 1024);
-  })
-  .catch(() => {});
+maybeTrimPreviews().catch(() => {});
 // Restore collection colours for existing tabs on extension reload / worker wake.
 scheduleIdentity();
 
@@ -1391,7 +1386,10 @@ chrome.tabs.onAttached.addListener((_id, info) => scheduleCheckpoint(info.newWin
 chrome.tabs.onDetached.addListener((_id, info) => scheduleCheckpoint(info.oldWindowId));
 chrome.tabGroups.onUpdated.addListener(group => scheduleCheckpoint(group.windowId));
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === 'neo-session-checkpoint') scheduleCheckpoint();
+  if (alarm.name === 'neo-session-checkpoint') {
+    scheduleCheckpoint();
+    maybeTrimPreviews().catch(() => {});
+  }
 });
 chrome.alarms.create('neo-session-checkpoint', { periodInMinutes: 1 });
 scheduleCheckpoint();

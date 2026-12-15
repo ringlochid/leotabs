@@ -25,6 +25,16 @@ export async function settleParked(
   // Keep the lightweight local page alive if metadata isn't ready. Never freeze a generic label.
   return tab;
 }
+export const PARKED_REPAIR_ACTIONS = new Set([
+  'resume',
+  'resume-run',
+  'switch',
+  'timeline-restore',
+  'recover',
+  'collection-version-restore',
+  'undo-action',
+]);
+export const shouldRepairParkedForAction = (action) => PARKED_REPAIR_ACTIONS.has(action);
 export async function repairParkedTabs(browser, db, { repairDiscarded = true } = {}) {
   const prefix = browser.runtime.getURL('parked.html?');
   const pending = (await browser.tabs.query({})).filter(

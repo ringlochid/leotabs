@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
 import { capture, invalidatePreviews } from './previews.js';
-import * as db from './db.js';
 
 const pending = new Map();
 const sessionTabs = new Set();
@@ -9,7 +8,7 @@ export function forgetOverlay(tabId) {
   if (sessionTabs.delete(tabId)) chrome.storage.session.remove('overlay:' + tabId).catch(() => {});
 }
 
-export async function openSwitcher(tab, { mode = 'switcher', previewCapture } = {}) {
+export async function openSwitcher(tab, { mode = 'switcher' } = {}) {
   tab ||= (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
   if (!tab || tab.incognito) return;
   // The protected-page fallback is itself the active tab on the next shortcut.
@@ -21,7 +20,7 @@ export async function openSwitcher(tab, { mode = 'switcher', previewCapture } = 
     return;
   }
   const previous = pending.get(tab.id) || Promise.resolve();
-  const work = previous.catch(() => {}).then(() => toggleSwitcher(tab, mode, previewCapture));
+  const work = previous.catch(() => {}).then(() => toggleSwitcher(tab, mode));
   pending.set(tab.id, work);
   try {
     return await work;
@@ -30,17 +29,7 @@ export async function openSwitcher(tab, { mode = 'switcher', previewCapture } = 
   }
 }
 
-async function shouldCapturePreview(previewCapture) {
-  if (typeof previewCapture === 'boolean') return previewCapture;
-  if (typeof indexedDB === 'undefined') return false;
-  try {
-    return !!(await db.getState()).settings.previewCapture;
-  } catch {
-    return false;
-  }
-}
-
-async function toggleSwitcher(tab, mode, previewCapture) {
+async function toggleSwitcher(tab, mode) {
   const context = { token: crypto.randomUUID(), windowId: tab.windowId, mode };
   try {
     const [result] = await chrome.scripting.executeScript({
@@ -58,18 +47,16 @@ async function toggleSwitcher(tab, mode, previewCapture) {
       args: [context],
     });
     if (!result.result) return;
-    // Capture after the toggle check but before mounting, only when previewCapture is enabled.
-    // Toggling an existing overlay off must never cache the overlay as the underlying page.
-    if (mode !== 'search' && (await shouldCapturePreview(previewCapture))) {
-      let timer;
-      await Promise.race([
-        capture(tab.id).catch(() => {}),
-        new Promise((resolve) => {
-          timer = setTimeout(resolve, 900);
-        }),
-      ]);
-      clearTimeout(timer);
-    }
+    // Capture after the toggle check but before mounting. Toggling an existing
+    // overlay off must never cache the overlay as the underlying page.
+    let timer;
+    await Promise.race([
+      mode === 'search' ? Promise.resolve() : capture(tab.id).catch(() => {}),
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, 900);
+      }),
+    ]);
+    clearTimeout(timer);
     // A slow compositor capture must not hold the switcher closed or later
     // overwrite this page's cache with the newly mounted overlay.
     invalidatePreviews();

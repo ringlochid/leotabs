@@ -12,6 +12,29 @@ export function previewDimensions(width, height) {
 export function invalidatePreviews() {
   epoch++;
 }
+export const PREVIEW_TRIM_INTERVAL_MS = 12 * 3600 * 1000;
+let lastTrimAt = null;
+export async function maybeTrimPreviews({
+  storage = typeof chrome !== 'undefined' ? chrome.storage?.local : null,
+  getState = db.getState,
+  trim = trimPreviews,
+  now = Date.now,
+  intervalMs = PREVIEW_TRIM_INTERVAL_MS,
+  useMemoryCache = storage === (typeof chrome !== 'undefined' ? chrome.storage?.local : null),
+} = {}) {
+  const key = 'neoPreviewTrimAt';
+  const currentTime = now();
+  if (useMemoryCache && lastTrimAt !== null && currentTime - lastTrimAt < intervalMs) return false;
+  const stored = storage ? (await storage.get(key))[key] : 0;
+  if (useMemoryCache && Number.isFinite(stored)) lastTrimAt = stored;
+  if (Number.isFinite(stored) && currentTime - stored < intervalMs) return false;
+  const state = await getState();
+  const limit = (state?.settings?.previewLimitMB ?? 50) * 1024 * 1024;
+  await trim(limit);
+  if (useMemoryCache) lastTrimAt = currentTime;
+  if (storage) await storage.set({ [key]: currentTime }).catch(() => {});
+  return true;
+}
 export async function trimPreviews(limit = 50 * 1024 * 1024) {
   const entries = (await db.all('previews')).sort((a, b) => b.at - a.at);
   let bytes = 0;

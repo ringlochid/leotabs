@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { settleParked, repairParkedTabs } from '../extension/lib/parked.js';
+import { settleParked, repairParkedTabs, shouldRepairParkedForAction } from '../extension/lib/parked.js';
+import fs from 'node:fs/promises';
 const url = 'chrome-extension://neo/parked.html?id=old';
 const ready = {
   id: 1,
@@ -127,4 +128,92 @@ test('later worker wakes leave healthy browser-discarded placeholders asleep', a
     { repairDiscarded: false },
   );
   assert.equal(reloads, 0);
+});
+
+test('parked repair scheduling covers undo-action and collection-version-restore outside notification filtering', async () => {
+  for (const action of [
+    'resume',
+    'resume-run',
+    'switch',
+    'timeline-restore',
+    'recover',
+    'collection-version-restore',
+    'undo-action',
+  ]) {
+    assert.equal(shouldRepairParkedForAction(action), true, `${action} must trigger parked repair`);
+  }
+  for (const action of ['load', 'edit', 'close', 'settings', 'preview', 'favicon']) {
+    assert.equal(shouldRepairParkedForAction(action), false, `${action} must not trigger parked repair`);
+  }
+  // Verify collection-version-restore is not blocked by the changed() notification exclusion guard in background.js.
+  const bg = await fs.readFile(new URL('../extension/background.js', import.meta.url), 'utf8');
+  const guardMatch = bg.match(/changed\(\);\s*db\.trimJournal\(\)\.catch\(\(\) => \{\}\);\s*\}\s*if \(shouldRepairParkedForAction\(message\.action\)\)/);
+  assert(guardMatch, 'shouldRepairParkedForAction must run outside the changed() notification exclusion guard');
+});
+
+test('deferred parked tabs recreated by undo are repaired if initial metadata wait timed out', async () => {
+  const parked = new Map();
+  const tabs = [];
+  let nextTabId = 10;
+  const reloaded = [];
+  const browser = {
+    runtime: { getURL: (p) => 'chrome-extension://neo/' + p },
+    tabs: {
+      create: async ({ url, windowId, active }) => {
+        const tab = {
+          id: ++nextTabId,
+          url,
+          windowId,
+          active: !!active,
+          pinned: false,
+          groupId: -1,
+          title: 'Parked page',
+          favIconUrl: '',
+          status: 'loading',
+          discarded: false,
+        };
+        tabs.push(tab);
+        return tab;
+      },
+      get: async (id) => tabs.find((t) => t.id === id),
+      query: async () => tabs,
+      reload: async (id) => {
+        reloaded.push(id);
+        const t = tabs.find((x) => x.id === id);
+        const rec = parked.get(new URL(t.url).searchParams.get('id'));
+        Object.assign(t, { title: rec.title, favIconUrl: 'data:image/png;base64,ok', status: 'complete' });
+      },
+    },
+    tabGroups: { query: async () => [] },
+  };
+  const { operations } = await import('../extension/lib/operations.js');
+  const journal = new Map([
+    [
+      'op-close',
+      {
+        id: 'op-close',
+        label: 'Close tabs',
+        status: 'complete',
+        closed: [1],
+        tabs: [{ id: 1, url: 'https://restored.example/', title: 'Restored page', groupId: -1 }],
+        sourceGroups: [],
+      },
+    ],
+  ]);
+  const db = {
+    read: async (store, id) => (store === 'parked' ? parked.get(id) : journal.get(id)),
+    write: async (store, val) => {
+      if (store === 'parked') parked.set(val.id, val);
+      else journal.set(val.id, val);
+    },
+    getState: async () => ({ revision: 1 }),
+  };
+  const ops = operations({ browser, db });
+  // Simulate undo recreating a deferred parked tab whose settle wait timed out (title/icon never populated).
+  await ops.undo('op-close', 1);
+  assert.equal(tabs.length, 1);
+  assert(tabs[0].url.startsWith('chrome-extension://neo/parked.html?id='));
+  await repairParkedTabs(browser, db, { repairDiscarded: false });
+  assert.deepEqual(reloaded, [tabs[0].id]);
+  assert.equal(tabs[0].title, 'Restored page');
 });
