@@ -147,10 +147,19 @@ export function timelineEntryMeta(row) {
     version: !!row.version,
   };
 }
-function syncTimelineMetaInTx(tx, upsertedRows = []) {
+function syncTimelineMetaInTx(tx, upsertedRows = [], onError = () => {}) {
   const history = tx.objectStore('timeline');
   const stateStore = tx.objectStore('state');
-  let metaLoaded = false, countLoaded = false, storedMeta, totalCount;
+  let metaLoaded = false, countLoaded = false, storedMeta, totalCount, failed = false;
+  const guard = (fn) => () => {
+    if (failed) return;
+    try {
+      fn();
+    } catch (error) {
+      failed = true;
+      onError(error);
+    }
+  };
   const finish = (meta) => {
     // Keep oldest-to-newest order in byId before reversing so same-ms ties prefer the newer write.
     const byId = new Map([...meta].reverse().map((entry) => [entry.id, entry]));
@@ -177,7 +186,7 @@ function syncTimelineMetaInTx(tx, upsertedRows = []) {
     }
     const rebuilt = [];
     const cursorReq = history.openCursor();
-    cursorReq.onsuccess = () => {
+    cursorReq.onsuccess = guard(() => {
       const cursor = cursorReq.result;
       if (!cursor) {
         finish(rebuilt);
@@ -185,39 +194,86 @@ function syncTimelineMetaInTx(tx, upsertedRows = []) {
       }
       rebuilt.push(timelineEntryMeta(cursor.value));
       cursor.continue();
-    };
+    });
   };
   const metaReq = stateStore.get('timelineMeta');
-  metaReq.onsuccess = () => {
+  metaReq.onsuccess = guard(() => {
     storedMeta = metaReq.result?.value;
     metaLoaded = true;
     proceed();
-  };
+  });
   const countReq = history.count();
-  countReq.onsuccess = () => {
+  countReq.onsuccess = guard(() => {
     totalCount = countReq.result;
     countLoaded = true;
     proceed();
-  };
+  });
 }
 export async function appendTimeline(row) {
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(['timeline', 'state'], 'readwrite', { durability: 'strict' });
-    syncTimelineMetaInTx(tx, [row]);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-    tx.onabort = () => reject(tx.error || new Error('Save interrupted. Try again.'));
+    let settled = false;
+    const fail = (error) => {
+      if (!settled) {
+        settled = true;
+        reject(error);
+      }
+      try { tx.abort(); } catch {}
+    };
+    syncTimelineMetaInTx(tx, [row], fail);
+    tx.oncomplete = () => { if (!settled) { settled = true; resolve(); } };
+    tx.onerror = () => { if (!settled) { settled = true; reject(tx.error); } };
+    tx.onabort = () => { if (!settled) { settled = true; reject(tx.error || new Error('Save interrupted. Try again.')); } };
+  });
+}
+async function persistRebuiltTimelineMeta(db, expectedCount, rebuiltMeta) {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(['timeline', 'state'], 'readwrite');
+    let settled = false;
+    const fail = (error) => {
+      if (!settled) {
+        settled = true;
+        reject(error);
+      }
+      try { tx.abort(); } catch {}
+    };
+    const countReq = tx.objectStore('timeline').count();
+    countReq.onsuccess = () => {
+      try {
+        if (countReq.result === expectedCount) {
+          tx.objectStore('state').put({ id: 'timelineMeta', value: rebuiltMeta });
+        }
+      } catch (error) {
+        fail(error);
+      }
+    };
+    tx.oncomplete = () => { if (!settled) { settled = true; resolve(); } };
+    tx.onerror = () => { if (!settled) { settled = true; reject(tx.error); } };
+    tx.onabort = () => { if (!settled) { settled = true; reject(tx.error || new Error('Save interrupted. Try again.')); } };
   });
 }
 export async function latestTimelineRow(windowId, collectionId = null) {
   const db = await openDB();
-  return new Promise((resolve, reject) => {
+  const { result, rebuiltMeta, totalCount } = await new Promise((resolve, reject) => {
     const tx = db.transaction(['timeline', 'state'], 'readonly');
     const history = tx.objectStore('timeline');
     const stateStore = tx.objectStore('state');
-    let metaLoaded = false, countLoaded = false, storedMeta, totalCount, result;
+    let metaLoaded = false, countLoaded = false, storedMeta, totalCount, result, rebuiltMeta = null;
+    let settled = false, failed = false;
     const targetCollection = collectionId || null;
+    const fail = (error) => {
+      failed = true;
+      if (!settled) {
+        settled = true;
+        reject(error);
+      }
+      try { tx.abort(); } catch {}
+    };
+    const guard = (fn) => () => {
+      if (failed) return;
+      try { fn(); } catch (error) { fail(error); }
+    };
     const proceed = () => {
       if (!metaLoaded || !countLoaded) return;
       if (Array.isArray(storedMeta) && storedMeta.length === totalCount) {
@@ -226,36 +282,40 @@ export async function latestTimelineRow(windowId, collectionId = null) {
         );
         if (!match) return;
         const getReq = history.get(match.id);
-        getReq.onsuccess = () => {
+        getReq.onsuccess = guard(() => {
           result = getReq.result;
-        };
+        });
         return;
       }
       const allReq = history.getAll();
-      allReq.onsuccess = () => {
-        result = allReq.result
-          .sort((a, b) => b.at - a.at)
-          .find(
-            (r) => !r.version && r.windowId === windowId && (r.collectionId || null) === targetCollection,
-          );
-      };
+      allReq.onsuccess = guard(() => {
+        const sorted = allReq.result.sort((a, b) => b.at - a.at);
+        result = sorted.find(
+          (r) => !r.version && r.windowId === windowId && (r.collectionId || null) === targetCollection,
+        );
+        rebuiltMeta = sorted.map(timelineEntryMeta);
+      });
     };
     const metaReq = stateStore.get('timelineMeta');
-    metaReq.onsuccess = () => {
+    metaReq.onsuccess = guard(() => {
       storedMeta = metaReq.result?.value;
       metaLoaded = true;
       proceed();
-    };
+    });
     const countReq = history.count();
-    countReq.onsuccess = () => {
+    countReq.onsuccess = guard(() => {
       totalCount = countReq.result;
       countLoaded = true;
       proceed();
-    };
-    tx.oncomplete = () => resolve(result);
-    tx.onerror = () => reject(tx.error);
-    tx.onabort = () => reject(tx.error || new Error('Read interrupted. Try again.'));
+    });
+    tx.oncomplete = () => { if (!settled) { settled = true; resolve({ result, rebuiltMeta, totalCount }); } };
+    tx.onerror = () => { if (!settled) { settled = true; reject(tx.error); } };
+    tx.onabort = () => { if (!settled) { settled = true; reject(tx.error || new Error('Read interrupted. Try again.')); } };
   });
+  if (rebuiltMeta) {
+    await persistRebuiltTimelineMeta(db, totalCount, rebuiltMeta).catch(() => {});
+  }
+  return result;
 }
 export async function getState() {
   return migrate((await read('state', 'library'))?.value);
@@ -269,10 +329,14 @@ export async function mutateCollection(label, collectionId, transform, windowId)
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(['state', 'timeline'], 'readwrite', {durability:'strict'});
-    let changed = false;
-    tx.oncomplete = () => resolve({changed});
-    tx.onerror = () => reject(tx.error);
-    tx.onabort = () => reject(tx.error || Error('Save interrupted. Try again.'));
+    let changed = false, settled = false;
+    const fail = (error) => {
+      if (!settled) { settled = true; reject(error); }
+      try { tx.abort(); } catch {}
+    };
+    tx.oncomplete = () => { if (!settled) { settled = true; resolve({changed}); } };
+    tx.onerror = () => { if (!settled) { settled = true; reject(tx.error); } };
+    tx.onabort = () => { if (!settled) { settled = true; reject(tx.error || Error('Save interrupted. Try again.')); } };
     const request = tx.objectStore('state').get('library');
     request.onsuccess = () => {
       try {
@@ -288,10 +352,10 @@ export async function mutateCollection(label, collectionId, transform, windowId)
         state.revision++;
         syncTimelineMetaInTx(tx, [
           {id:uid(),at:stamp(),windowId,collectionId,name:before.name,reason:label,snapshot:before,version:true},
-        ]);
+        ], fail);
         tx.objectStore('state').put({id:'library',value:state});
         changed = true;
-      } catch (error) { reject(error); tx.abort(); }
+      } catch (error) { fail(error); }
     };
   });
 }
@@ -302,10 +366,14 @@ export async function mutate(label, transform) {
     const tx = db.transaction(['state', 'journal', 'journalMeta', 'timeline'], 'readwrite', {
       durability: 'strict',
     });
-    let result;
-    tx.onerror = () => reject(tx.error);
-    tx.onabort = () => reject(tx.error || new Error('Save interrupted. Try again.'));
-    tx.oncomplete = () => resolve(result);
+    let result, settled = false;
+    const fail = (error) => {
+      if (!settled) { settled = true; reject(error); }
+      try { tx.abort(); } catch {}
+    };
+    tx.onerror = () => { if (!settled) { settled = true; reject(tx.error); } };
+    tx.onabort = () => { if (!settled) { settled = true; reject(tx.error || new Error('Save interrupted. Try again.')); } };
+    tx.oncomplete = () => { if (!settled) { settled = true; resolve(result); } };
     const request = tx.objectStore('state').get('library');
     request.onsuccess = () => {
       try {
@@ -345,6 +413,7 @@ export async function mutate(label, transform) {
               snapshot: clone(c),
               version: true,
             })),
+            fail,
           );
         }
         next.revision = before.revision + 1;
@@ -362,8 +431,7 @@ export async function mutate(label, transform) {
         tx.objectStore('journalMeta').put(journalSummary(operation));
         result = { state: next, operation };
       } catch (e) {
-        reject(e);
-        tx.abort();
+        fail(e);
       }
     };
   });

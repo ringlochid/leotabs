@@ -382,62 +382,163 @@ test('stale switch source is rejected before changing tabs',async()=>{
  assert.deepEqual(f.tabs,before);
 });
 
-test('latestTimelineRow and appendTimeline deduplicate without db.all, handle fingerprint-less stash rows, and upsert switch rows', async () => {
-  const f = fixture();
-  let allCalls = 0;
-  const meta = new Map();
-  const fastDb = {
-    getState: async () => ({ collections: f.collections, settings: f.settings }),
-    mutate: async (_, transform) => transform({ collections: f.collections }),
-    mutateCollection: async () => ({ changed: false }),
-    all: async () => {
-      allCalls++;
-      return [...f.timeline.values()];
-    },
-    write: async (_, r) => {
-      f.timeline.set(r.id, structuredClone(r));
-    },
-    remove: async (_, id) => {
-      f.timeline.delete(id);
-      meta.delete(id);
-    },
-    latestTimelineRow: async (windowId, collectionId = null) => {
-      const target = collectionId || null;
-      const sorted = [...meta.values()].reverse().sort((a, b) => b.at - a.at);
-      const match = sorted.find(
-        (r) => !r.version && r.windowId === windowId && (r.collectionId || null) === target,
-      );
-      return match ? structuredClone(f.timeline.get(match.id)) : undefined;
-    },
-    appendTimeline: async (row) => {
-      f.timeline.set(row.id, structuredClone(row));
-      meta.delete(row.id);
-      meta.set(row.id, {
-        id: row.id,
-        at: row.at,
-        windowId: row.windowId ?? null,
-        collectionId: row.collectionId ?? null,
-        version: !!row.version,
-      });
-      const sorted = [...meta.values()].reverse().sort((a, b) => b.at - a.at);
-      for (const old of sorted.slice(200)) {
-        f.timeline.delete(old.id);
-        meta.delete(old.id);
+test('real db timelineMeta persists one-time rebuild across repeated unchanged captures, handles stash/upsert, and propagates synchronous put errors', async (t) => {
+  const stores = new Map();
+  let getAllCounts = {};
+  let putHook = null;
+  const originalIDB = globalThis.indexedDB;
+  function makeReq(run) {
+    const req = { result: undefined, error: null, onsuccess: null, onerror: null };
+    queueMicrotask(() => {
+      try {
+        req.result = run();
+        req.onsuccess?.({ target: req });
+      } catch (err) {
+        req.error = err;
+        req.onerror?.({ target: req });
       }
+    });
+    return req;
+  }
+  const fakeDB = {
+    objectStoreNames: { contains: (name) => stores.has(name) },
+    createObjectStore: (name) => {
+      if (!stores.has(name)) stores.set(name, new Map());
+      return {};
+    },
+    onversionchange: null,
+    close() {},
+    transaction(names, mode = 'readonly') {
+      const list = Array.isArray(names) ? names : [names];
+      const backup = mode === 'readwrite'
+        ? new Map(list.map((n) => [n, new Map([...(stores.get(n) || [])].map(([k, v]) => [k, structuredClone(v)]))]))
+        : null;
+      let aborted = false, pending = 0, finished = false;
+      const tx = {
+        error: null,
+        oncomplete: null,
+        onabort: null,
+        onerror: null,
+        abort() {
+          if (aborted || finished) return;
+          aborted = true;
+          if (backup) for (const [n, m] of backup) stores.set(n, m);
+          finished = true;
+          queueMicrotask(() => tx.onabort?.({ target: tx }));
+        },
+        objectStore(name) {
+          const map = stores.get(name);
+          const wrap = (fn) => {
+            pending++;
+            const req = { result: undefined, error: null, onsuccess: null, onerror: null };
+            queueMicrotask(() => {
+              pending--;
+              if (aborted) return;
+              req.result = fn();
+              req.onsuccess?.({ target: req });
+              if (!aborted && !finished && pending === 0) {
+                finished = true;
+                queueMicrotask(() => { if (!aborted) tx.oncomplete?.({ target: tx }); });
+              }
+            });
+            return req;
+          };
+          return {
+            name,
+            get: (key) => wrap(() => structuredClone(map.get(key))),
+            getAll: () => wrap(() => {
+              getAllCounts[name] = (getAllCounts[name] || 0) + 1;
+              return [...map.values()].map((v) => structuredClone(v));
+            }),
+            count: () => wrap(() => map.size),
+            put: (value) => {
+              if (putHook) putHook(name, value);
+              if (aborted) throw Error('Transaction aborted');
+              return wrap(() => {
+                map.set(value.id, structuredClone(value));
+                return value.id;
+              });
+            },
+            delete: (key) => wrap(() => {
+              map.delete(key);
+            }),
+            openCursor: () => {
+              const items = [...map.values()].map((v) => structuredClone(v));
+              let i = 0;
+              const req = { result: null, error: null, onsuccess: null, onerror: null };
+              const step = () => {
+                pending++;
+                queueMicrotask(() => {
+                  pending--;
+                  if (aborted) return;
+                  if (i < items.length) {
+                    const value = items[i++];
+                    req.result = { value, continue: step };
+                  } else {
+                    req.result = null;
+                  }
+                  req.onsuccess?.({ target: req });
+                  if (!aborted && !finished && pending === 0) {
+                    finished = true;
+                    queueMicrotask(() => { if (!aborted) tx.oncomplete?.({ target: tx }); });
+                  }
+                });
+              };
+              step();
+              return req;
+            },
+          };
+        },
+      };
+      return tx;
     },
   };
+  globalThis.indexedDB = {
+    open() {
+      const req = { result: fakeDB, error: null, onupgradeneeded: null, onsuccess: null, onerror: null, transaction: null };
+      queueMicrotask(() => {
+        for (const n of ['state', 'journal', 'previews', 'parked', 'journalMeta', 'closed', 'timeline', 'favicons']) {
+          if (!stores.has(n)) stores.set(n, new Map());
+        }
+        req.transaction = fakeDB.transaction(['state', 'journal', 'journalMeta', 'closed', 'timeline'], 'readwrite');
+        req.onupgradeneeded?.({ target: req });
+        req.onsuccess?.({ target: req });
+      });
+      return req;
+    },
+  };
+  const db = await import('../extension/lib/db.js?real-idb-test=' + Date.now());
+  t.after(() => {
+    fakeDB.onversionchange?.();
+    if (originalIDB === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = originalIDB;
+  });
+
+  const f = fixture();
   const ops = {
     live: async () => f.tabs.filter((t) => t.url.startsWith('https:')).map((t) => ({ ...t })),
     openLinks: async () => ({ failed: [], groupFailures: [] }),
     close: async () => {},
   };
-  const mgr = sessionManager({ browser: f.browser, db: fastDb, ops });
-  const first = await mgr.capture(1);
-  const second = await mgr.capture(1);
-  assert.equal(second.id, first.id);
-  assert.equal(allCalls, 0, 'capture with latestTimelineRow/appendTimeline must not call db.all');
+  const mgr = sessionManager({ browser: f.browser, db, ops });
 
-  // A fingerprint-less stash row becomes newest, so the next capture must write a fresh fingerprinted row.
+  // 1. Initial capture populates timeline + timelineMeta.
+  const first = await mgr.capture(1);
+  assert(stores.get('state').has('timelineMeta'));
+
+  // 2. Simulate legacy upgrade: remove state.timelineMeta and repeat unchanged capture 3 times.
+  stores.get('state').delete('timelineMeta');
+  getAllCounts = {};
+  const c1 = await mgr.capture(1);
+  const c2 = await mgr.capture(1);
+  const c3 = await mgr.capture(1);
+  assert.equal(c1.id, first.id);
+  assert.equal(c2.id, first.id);
+  assert.equal(c3.id, first.id);
+  assert.equal(getAllCounts.timeline || 0, 1, 'one-time rebuild must prevent repeated timeline.getAll() scans');
+  assert(stores.get('state').has('timelineMeta'), 'rebuilt timelineMeta must be persisted');
+
+  // 3. Fingerprint-less stash row forces a new fingerprinted capture; upsert by id keeps count exact.
   await mgr.recordStash({
     id: 'op-1',
     collectionId: null,
@@ -447,9 +548,24 @@ test('latestTimelineRow and appendTimeline deduplicate without db.all, handle fi
   });
   const afterStash = await mgr.capture(1);
   assert.notEqual(afterStash.id, first.id);
-  assert.equal(allCalls, 0);
+  await db.appendTimeline({ ...afterStash, event: 'close' });
+  assert.equal(stores.get('state').get('timelineMeta').value.length, stores.get('timeline').size);
 
-  // Upserting the same row ID must not double-count in metadata.
-  await fastDb.appendTimeline({ ...afterStash, event: 'close' });
-  assert.equal(meta.size, f.timeline.size);
+  // 4. Synchronous throw in timeline.put inside mutateCollection rejects with original error and rolls back.
+  await db.mutate('Seed collection', (s) => {
+    s.collections.push({ id: 'c1', name: 'Work', color: 'blue', links: [], groups: [], note: '', autoUpdate: true });
+  });
+  const beforeFail = JSON.stringify(await db.getState());
+  putHook = (storeName, value) => {
+    if (storeName === 'timeline' && value.reason === 'Failure') throw Error('Fixture disk failure');
+  };
+  try {
+    await assert.rejects(
+      db.mutateCollection('Failure', 'c1', (c) => ({ ...c, note: 'Uncommitted' }), 1),
+      /Fixture disk failure/,
+    );
+  } finally {
+    putHook = null;
+  }
+  assert.equal(JSON.stringify(await db.getState()), beforeFail, 'failed write must roll back state atomically');
 });

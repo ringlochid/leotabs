@@ -85,6 +85,16 @@ export async function checkAutoUpdateRefresh({app,rpc,results,delay,origin,out,c
   results.push('No-op mirroring opens no write transaction; concurrent pause/edit wins, failed writes are atomic, and history stays bounded');
 
   await rpc('collection-auto-update',{collectionId:id,windowId:own.windowId,enabled:false});
+  // Exporting a newly imported collection while Library is hidden must wait for fresh data.
+  await app.evaluate(`chrome.tabs.update(${tabs[0].id},{active:true})`);
+  await wait(()=>app.evaluate('document.hidden===true'),'Library did not move to background');
+  await rpc('import',{collections:[{name:'Hidden export target',groups:[],links:[{id:'h1',url:origin+'/hidden-export',title:'Hidden page'}]}]});
+  const hiddenCollection=(await rpc('load')).state.collections.find(c=>c.name==='Hidden export target');
+  assert(hiddenCollection,'Imported collection missing');
+  await rpc('open-library',{windowId:own.windowId,hash:`#action=export&collection=${hiddenCollection.id}`});
+  await wait(()=>app.evaluate("document.querySelector('dialog[open]')?.textContent.includes('Export Hidden export target')"),'Export dialog did not open from hidden Library');
+  await app.evaluate("document.querySelector('dialog[open]')?.close()");
+  results.push('Exporting a newly imported collection from a hidden Library waits for fresh data before opening the dialog');
   await app.send('Page.navigate',{url:await app.evaluate("chrome.runtime.getURL('quick.html')")});
   await wait(()=>app.evaluate("document.querySelectorAll('.switcher-card').length===2"),'Switcher did not load');
   await app.evaluate(`

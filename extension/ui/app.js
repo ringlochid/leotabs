@@ -2442,13 +2442,12 @@ async function initialise() {
   chrome.runtime.onMessage.addListener((m) => {
     if (m.event === 'navigate')
       chrome.tabs.getCurrent().then((t) => {
-        if (t?.id === m.tabId) handleNavigation();
+        if (t?.id === m.tabId) handleNavigation().catch(() => {});
       });
     if (m.event === 'changed') {
       schedule();
     }
   });
-  let staleWhileHidden = false;
   const schedule = () => {
     if (document.hidden) { staleWhileHidden = true; return; }
     if (refreshTimer) return;
@@ -2495,26 +2494,47 @@ async function initialise() {
       renderBoard();
     }
   });
-  handleNavigation();
-  window.addEventListener('hashchange', handleNavigation);
+  handleNavigation().catch(() => {});
+  window.addEventListener('hashchange', () => handleNavigation().catch(() => {}));
 }
-function handleNavigation() {
+let staleWhileHidden = false;
+let navGeneration = 0;
+async function handleNavigation() {
+  const generation = ++navGeneration;
   if(location.hash==='#onboarding' || location.hash==='#tour') {
     onboarding.open({automatic:location.hash==='#onboarding'}).catch(e=>toast(e.message,{error:true}));
     return;
   }
   const params = new URLSearchParams(location.hash.slice(1));
+  const targetId = params.get('collection');
+  const action = params.get('action');
+  if (staleWhileHidden || refreshTimer || (targetId && !findCollection(targetId))) {
+    staleWhileHidden = false;
+    try {
+      await refresh();
+    } catch {
+      return;
+    }
+    if (generation !== navGeneration) return;
+  }
   if(params.has('q')) {$('#tab-search').value=params.get('q');$('#tab-search').dispatchEvent(new Event('input'));$('#tab-search').focus();}
-  if (params.get('collection')) {
-    activeCollection = params.get('collection');
-    activeSpace = findCollection()?.spaceId || activeSpace;
+  const target = targetId ? findCollection(targetId) : findCollection();
+  if (targetId) {
+    activeCollection = target ? target.id : null;
+    activeSpace = target?.spaceId || activeSpace;
     renderBoard();
   }
   if (location.hash === '#settings') actions.settings();
-  if (params.get('action') === 'ai-connection') actions.aiConnection();
+  if (action === 'ai-connection') actions.aiConnection();
   if (location.hash === '#search') $('#tab-search').focus();
-  if (['settings', 'import', 'export', 'ai'].includes(params.get('action')))
-    actions[params.get('action')](findCollection());
+  if (['settings', 'import'].includes(action)) actions[action](target);
+  else if (['export', 'ai'].includes(action)) {
+    if (!target) {
+      toast('Collection not found.', { error: true });
+      return;
+    }
+    actions[action](target);
+  }
 }
 async function start() {
   if (starting || started) return;
