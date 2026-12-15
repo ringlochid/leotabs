@@ -94,6 +94,9 @@ export async function checkAutoUpdateRefresh({app,rpc,results,delay,origin,out,c
   await rpc('open-library',{windowId:own.windowId,hash:`#action=export&collection=${hiddenCollection.id}`});
   await wait(()=>app.evaluate("document.querySelector('dialog[open]')?.textContent.includes('Export Hidden export target')"),'Export dialog did not open from hidden Library');
   await app.evaluate("document.querySelector('dialog[open]')?.close()");
+  await rpc('open-library',{windowId:own.windowId,hash:'#action=export&collection=missing-collection'});
+  await wait(()=>app.evaluate("document.querySelector('#toast')?.textContent.includes('Collection not found')"),'Missing collection export did not show feedback');
+  assert.equal(await app.evaluate("Boolean(document.querySelector('dialog[open]'))"),false,'Missing collection export opened a dialog');
   results.push('Exporting a newly imported collection from a hidden Library waits for fresh data before opening the dialog');
   await app.send('Page.navigate',{url:await app.evaluate("chrome.runtime.getURL('quick.html')")});
   await wait(()=>app.evaluate("document.querySelectorAll('.switcher-card').length===2"),'Switcher did not load');

@@ -212,8 +212,10 @@ function updateInsertion(point) {
   markSavedDrop(point);
 }
 const act = (fn) => task(fn);
-async function refresh() {
+let refreshInFlight = null;
+async function refresh({ wait = false } = {}) {
   let generation;
+  const run = (async () => {
   try {
   clearTimeout(refreshTimer);
   refreshTimer = null;
@@ -226,7 +228,7 @@ async function refresh() {
     if (!next.layoutBusy) break;
     layoutBusyAt ||= Date.now();
     if (Date.now() - layoutBusyAt >= 8000) throw new Error('Tabs are still changing. Try again.');
-    if (data) { refreshTimer=setTimeout(()=>refresh().catch(()=>{}),80); return; }
+    if (data && !wait) { refreshTimer=setTimeout(()=>refresh().catch(()=>{}),80); return; }
     await new Promise(resolve=>setTimeout(resolve,80));
   }
   layoutBusyAt = 0;
@@ -254,6 +256,13 @@ async function refresh() {
     renderInvalid = true;
     if (started) loadFailed(error);
     throw error;
+  }
+  })();
+  refreshInFlight = run;
+  try {
+    return await run;
+  } finally {
+    if (refreshInFlight === run) refreshInFlight = null;
   }
 }
 async function change(action, payload) {
@@ -2508,12 +2517,27 @@ async function handleNavigation() {
   const params = new URLSearchParams(location.hash.slice(1));
   const targetId = params.get('collection');
   const action = params.get('action');
-  if (staleWhileHidden || refreshTimer || (targetId && !findCollection(targetId))) {
-    staleWhileHidden = false;
-    try {
-      await refresh();
-    } catch {
-      return;
+  let refreshed = false;
+  while (
+    staleWhileHidden ||
+    refreshTimer ||
+    refreshInFlight ||
+    (!refreshed && targetId && !findCollection(targetId))
+  ) {
+    if (refreshInFlight && !staleWhileHidden && !refreshTimer) {
+      try {
+        await refreshInFlight;
+      } catch {
+        return;
+      }
+    } else {
+      staleWhileHidden = false;
+      try {
+        await refresh({ wait: true });
+      } catch {
+        return;
+      }
+      refreshed = true;
     }
     if (generation !== navGeneration) return;
   }
