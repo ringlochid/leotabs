@@ -2780,7 +2780,7 @@
         "div",
         { class: "dialog-settings" },
         row("Automatic page previews", "Capture the visible active web page while browsing. Images can contain sensitive content; they stay on this device. Requires website access.", el("label", { class: "settings-preference" }, automatic)),
-        row("Capture a preview when opening the Switcher", "Capture the visible current page when you open the visual switcher. Turn off to open immediately without capturing; existing cached previews still appear.", el("label", { class: "settings-preference" }, switcherCapture)),
+        row("Capture a preview when opening the Switcher", "Capture the visible current page when pressing Alt+Q. Cached previews still appear when off.", el("label", { class: "settings-preference" }, switcherCapture)),
         row(
           "Cached previews",
           "Stored on this device \xB7 50 MB limit",

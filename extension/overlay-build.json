@@ -18,12 +18,12 @@
   "lib/settings.js": "bed0171004af0b1df66e20c0cdf9737ec01a867b361d909aa36027ba68000cff",
   "lib/portable.js": "c6e105b679cc6e7dcdf789e17d38023128cdf870d74488760fdc60e06747638b",
   "ui/link-picker.js": "595e189addc8e39bb0989dcae99e53a40a5def1798dc32605d965150b5c1d8b3",
-  "ui/action-dialogs.js": "d86e7e4a1504381372633e44383330fe9c85a54642c6adf6d9923eee95450576",
+  "ui/action-dialogs.js": "48b57c005a4fd54bd22d3b75d29e9539dbfbe6d380653bdc187cfacdfde68ff0",
   "ui/session-list.js": "b426dab59e0487c09eaa9d7c1fe51a114193dad6833457875db89d7e36d6646e",
   "ui/tab-tools.js": "5bfc5f155d9cf86b81ebe835071ef13a866957f311de64157c397c960114a07a",
   "ui/alt-key.js": "6cc9284dcb560df1a8c36e2b05aed1426d498e04aa8741060db657fa94cac373",
   "ui/quick.js": "8de868f642cc8dab171f61922fdb0f9d65142bc36e6bffce1c65ef4c9be2579f",
   "ui/styles.css": "6ad0177f19fd3ef658b0d72010048cee358a765a350d77a3697fe46840e24245",
   "ui/overlay-entry.js": "15e3401063de55c550eb23ee7d50e7c848a50bdc92fef9df5dd358d24388c338",
-  "overlay.js": "d07edb0b4d3d0757a8c8f57c64b6d4d46d4f1b3d875b90038b45dbe862778252"
+  "overlay.js": "979387eea03767942cdedc26a2f75910a4942f033bf5a79dbfa7c86228c332c1"
 }

@@ -196,7 +196,17 @@ test('openSwitcher reads saved switcherPreviewCapture setting without override',
     delete globalThis.__neoCloseOverlay;
   });
 
-  // 1. Saved setting switcherPreviewCapture = false skips capture and 900ms wait.
+  // 1. Saved setting switcherPreviewCapture = false skips capture and 900ms wait,
+  // while existing cached previews remain readable.
+  const cachedBlob = new Blob([new Uint8Array([1, 2, 3])], { type: 'image/webp' });
+  await db.write('previews', {
+    id: 'https://example.com/',
+    blob: cachedBlob,
+    bytes: cachedBlob.size,
+    width: 64,
+    height: 48,
+    at: Date.now(),
+  });
   await db.mutate('Disable switcher preview capture', (s) => {
     s.settings.previewCapture = false;
     s.settings.switcherPreviewCapture = false;
@@ -207,6 +217,9 @@ test('openSwitcher reads saved switcherPreviewCapture setting without override',
   assert.equal(captureCalls, 0, 'captureVisibleTab must not be called when switcherPreviewCapture is false');
   assert.equal(mounts, 1);
   assert(elapsedOff < 300, `Expected immediate mount without 900ms wait, got ${elapsedOff}ms`);
+  const { preview } = await import('../extension/lib/previews.js');
+  const cached = await preview('https://example.com/');
+  assert(cached?.data.startsWith('data:image/webp;base64,'), 'existing cached preview must still be returned when switcher capture is off');
 
   // 2. Saved setting switcherPreviewCapture = true (default, even with previewCapture = false) runs capture.
   delete globalThis.__neoOverlayContext;
