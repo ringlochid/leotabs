@@ -275,6 +275,7 @@
         tabSort: "position",
         view: "board",
         previewCapture: false,
+        switcherPreviewCapture: true,
         previewLimitMB: 50,
         currentWindowOnly: true,
         closeAfterStash: true,
@@ -1573,7 +1574,7 @@
       provider: ["openai", "claude", "gemini", "deepseek", "compatible"]
     }))
       if (values.includes(input[key])) next[key] = input[key];
-    for (const key of ["previewCapture", "currentWindowOnly", "closeAfterStash", "autoGroup", "autoUpdateDefault", "regroupExisting"])
+    for (const key of ["previewCapture", "switcherPreviewCapture", "currentWindowOnly", "closeAfterStash", "autoGroup", "autoUpdateDefault", "regroupExisting"])
       if (typeof input[key] === "boolean") next[key] = input[key];
     for (const key of ["model", "notionParent"])
       if (input[key] !== void 0) next[key] = text(input[key], 200);
@@ -2734,6 +2735,19 @@
           automatic.disabled = false;
         }
       });
+      const switcherCapture = el("input", { type: "checkbox", role: "switch", checked: data.state.settings.switcherPreviewCapture !== false, "aria-label": "Capture a preview when opening the Switcher" });
+      switcherCapture.onchange = act(async () => {
+        const enabled = switcherCapture.checked;
+        switcherCapture.disabled = true;
+        try {
+          await change("settings", { settings: { switcherPreviewCapture: enabled } });
+        } catch (error) {
+          switcherCapture.checked = !enabled;
+          throw error;
+        } finally {
+          switcherCapture.disabled = false;
+        }
+      });
       const history = button("Enable", act(async () => {
         history.disabled = true;
         try {
@@ -2766,7 +2780,7 @@
         "div",
         { class: "dialog-settings" },
         row("Automatic page previews", "Capture the visible active web page while browsing. Images can contain sensitive content; they stay on this device. Requires website access.", el("label", { class: "settings-preference" }, automatic)),
-        el("p", { class: "hint" }, "Opening the visual switcher can also capture the current page, even when automatic previews are off."),
+        row("Capture a preview when opening the Switcher", "Capture the visible current page when you open the visual switcher. Turn off to open immediately without capturing; existing cached previews still appear.", el("label", { class: "settings-preference" }, switcherCapture)),
         row(
           "Cached previews",
           "Stored on this device \xB7 50 MB limit",

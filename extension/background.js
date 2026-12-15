@@ -896,7 +896,8 @@ async function dispatch(action, data = {}, sender = {}) {
       );
     case 'settings':
       scheduleCheckpoint();
-      if (data.settings?.previewCapture === false) invalidatePreviews();
+      if (data.settings?.previewCapture === false || data.settings?.switcherPreviewCapture === false)
+        invalidatePreviews();
       return serial(async () => {
         if(data.settings?.autoUpdateDefault===false)
           for(const [id,active] of Object.entries((await sessions.list()).active))

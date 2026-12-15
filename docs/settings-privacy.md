@@ -14,7 +14,7 @@ Open **Settings → Privacy & permissions**.
 
 **Automatic page previews** captures the visible active web page while browsing. It is off by default and requests website access when enabled. Screenshots stay in this browser profile and can contain anything visible on the page.
 
-Opening the visual switcher can also capture the current web page using temporary access, **even when automatic previews are off**. Search-only mode does not request that visual-switcher capture.
+**Capture a preview when opening the Switcher** is on by default and captures the visible current web page using temporary access when you press **Alt+Q**, even when automatic previews are off. Turning it off skips both the capture and the wait so the switcher opens immediately while still showing existing cached previews. Search-only mode does not request a switcher capture.
 
 Use **Clear previews** to remove cached screenshots. Disabling automatic capture stops that automatic behaviour but does not itself erase existing images. Images expire after 14 days, with a default cache budget of 50 MB; cleanup runs during use/startup. Private/incognito pages are excluded.
 
