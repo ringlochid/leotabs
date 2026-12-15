@@ -97,3 +97,36 @@ test('Alt+Q closes the owned fallback popup without affecting its source window'
     delete globalThis.chrome;
   }
 });
+
+test('openSwitcher skips captureVisibleTab when previewCapture is false and does not stall 900ms', async () => {
+  let captureCalls = 0, mounts = 0;
+  globalThis.chrome = {
+    tabs: {
+      get: async () => ({ active: true, windowId: 1, url: 'https://example.com/' }),
+      captureVisibleTab: () => {
+        captureCalls++;
+        return new Promise(() => {}); // Never resolves if wrongly called.
+      },
+    },
+    storage: { session: { set: async () => {}, remove: async () => {} } },
+    scripting: {
+      executeScript: async (options) => {
+        if (options.func) return [{ result: options.func(...options.args), documentId: 'doc' }];
+        mounts++;
+        return [];
+      },
+    },
+  };
+  try {
+    const start = Date.now();
+    await openSwitcher({ id: 7, windowId: 1 }, { previewCapture: false });
+    const elapsed = Date.now() - start;
+    assert.equal(captureCalls, 0);
+    assert.equal(mounts, 1);
+    assert(elapsed < 300, `Expected immediate mount without 900ms stall, got ${elapsed}ms`);
+  } finally {
+    delete globalThis.chrome;
+    delete globalThis.__neoOverlayContext;
+    delete globalThis.__neoCloseOverlay;
+  }
+});

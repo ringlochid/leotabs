@@ -20,16 +20,41 @@ export function operations({ browser, db, beforeStashClose = async () => {}, aft
   const ownURL = browser.runtime.getURL('');
   const available = (t) => !t.incognito && manageableURL(t.resourceUrl || t.pendingUrl || t.url)
     && !(String(t.url || '').startsWith(ownURL) && !t.parked);
-  async function live(ids) {
-    const tabs = await Promise.all(
-      (await browser.tabs.query({})).map(async (t) => {
-        if (String(t.url || '').startsWith(ownURL + 'parked.html?')) {
-          const saved = await db.read('parked', new URL(t.url).searchParams.get('id'));
-          if (saved) return { ...t, resourceUrl: saved.url, title: saved.title, parked: true };
-        }
-        return t;
-      }),
-    );
+  const parkedPrefix = ownURL + 'parked.html?';
+  const parkedCache = new Map();
+  async function live(ids, { windowId } = {}) {
+    const query = Number.isInteger(windowId) ? { windowId } : {};
+    const raw = await browser.tabs.query(query);
+    let hasParked = false;
+    for (const t of raw) {
+      if (String(t.url || '').startsWith(parkedPrefix)) {
+        hasParked = true;
+        break;
+      }
+    }
+    let tabs = raw;
+    if (hasParked) {
+      const seenParked = new Set();
+      tabs = await Promise.all(
+        raw.map(async (t) => {
+          if (String(t.url || '').startsWith(parkedPrefix)) {
+            const id = new URL(t.url).searchParams.get('id');
+            if (id) seenParked.add(id);
+            let saved = id ? parkedCache.get(id) : undefined;
+            if (!saved && id) {
+              saved = await db.read('parked', id);
+              // Cache positive hits only; never cache a miss that may race db.write('parked').
+              if (saved) parkedCache.set(id, saved);
+            }
+            if (saved) return { ...t, resourceUrl: saved.url, title: saved.title, parked: true };
+          }
+          return t;
+        }),
+      );
+      if (!Number.isInteger(windowId)) {
+        for (const id of parkedCache.keys()) if (!seenParked.has(id)) parkedCache.delete(id);
+      }
+    }
     return tabs.filter((t) => available(t) && (!ids || ids.includes(t.id)));
   }
   async function closeCaptured(operation, tabs, excludeIds = [], signal) {

@@ -1229,14 +1229,9 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       ) {
         changed();
         db.trimJournal().catch(() => {});
-        // One upgrade pass also repairs discarded tabs whose API metadata looks correct.
-        // Later worker wakes respect the browser's own memory-saver decisions.
-        (async () => {
-          const key = 'neoParkedIcons096';
-          const done = (await chrome.storage.local.get(key))[key];
-          await repairParkedTabs(chrome, db, { repairDiscarded: !done });
-          if (!done) await chrome.storage.local.set({ [key]: true });
-        })().catch(() => {});
+        if (['resume', 'resume-run', 'switch', 'timeline-restore', 'recover', 'collection-version-restore'].includes(message.action)) {
+          runParkedRepair().catch(() => {});
+        }
       }
     },
     (error) => respond({ ok: false, error: errorText(error) }),
@@ -1291,13 +1286,27 @@ chrome.tabs.onDetached.addListener(invalidatePreviews);
 db.trimJournal().catch(() => {});
 // One upgrade pass also repairs discarded tabs whose API metadata looks correct.
 // Later worker wakes respect the browser's own memory-saver decisions.
-(async () => {
-  const key = 'neoParkedIcons096';
-  const done = (await chrome.storage.local.get(key))[key];
-  await repairParkedTabs(chrome, db, { repairDiscarded: !done });
-  if (!done) await chrome.storage.local.set({ [key]: true });
-})().catch(() => {});
-trimPreviews().catch(() => {});
+let parkedRepairRun = null, parkedRepairAgain = false;
+async function runParkedRepair() {
+  if (parkedRepairRun) { parkedRepairAgain = true; return parkedRepairRun; }
+  parkedRepairRun = (async () => {
+    do {
+      parkedRepairAgain = false;
+      const key = 'neoParkedIcons096';
+      const done = (await chrome.storage.local.get(key))[key];
+      await repairParkedTabs(chrome, db, { repairDiscarded: !done });
+      if (!done) await chrome.storage.local.set({ [key]: true });
+    } while (parkedRepairAgain);
+  })().finally(() => { parkedRepairRun = null; });
+  return parkedRepairRun;
+}
+runParkedRepair().catch(() => {});
+db.getState()
+  .then((s) => {
+    if (s.settings.previewCapture)
+      return trimPreviews(s.settings.previewLimitMB * 1024 * 1024);
+  })
+  .catch(() => {});
 // Restore collection colours for existing tabs on extension reload / worker wake.
 scheduleIdentity();
 
@@ -1338,9 +1347,13 @@ async function checkpointAll() {
       try {
         for (const w of await chrome.windows.getAll({ windowTypes: ['normal'] })) {
           if (w.incognito || (!everyWindow && !targets.has(w.id))) continue;
-          if (targets.has(w.id)) notify = true;
-          if ((everyWindow || !targets.get(w.id)) && Date.now()>=draggingUntil) await nativeOrganiser.run(w.id);
-          await sessions.capture(w.id, {onChange:()=>{notify=true;}});
+          try {
+            if (targets.has(w.id)) notify = true;
+            if ((everyWindow || !targets.get(w.id)) && Date.now()>=draggingUntil) await nativeOrganiser.run(w.id);
+            await sessions.capture(w.id, {onChange:()=>{notify=true;}});
+          } catch {
+            // Isolate per-window failures so other windows still checkpoint.
+          }
         }
       } finally { checkpointRunning = false;layoutEpoch++; }
     });
