@@ -2448,13 +2448,32 @@ async function initialise() {
       schedule();
     }
   });
+  let staleWhileHidden = false;
   const schedule = () => {
+    if (document.hidden) { staleWhileHidden = true; return; }
     if (refreshTimer) return;
     refreshTimer = setTimeout(() => refresh().catch(() => {}), 60);
   };
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && staleWhileHidden) {
+      staleWhileHidden = false;
+      schedule();
+    }
+  });
   chrome.tabs.onCreated.addListener(schedule);
   chrome.tabs.onRemoved.addListener(schedule);
-  chrome.tabs.onUpdated.addListener(schedule);
+  chrome.tabs.onUpdated.addListener((_id, change) => {
+    if (
+      change.url ||
+      change.title ||
+      change.pinned !== undefined ||
+      change.groupId !== undefined ||
+      change.mutedInfo !== undefined ||
+      change.audible !== undefined ||
+      change.status === 'complete'
+    )
+      schedule();
+  });
   chrome.tabs.onMoved.addListener(schedule);
   chrome.tabGroups.onUpdated.addListener(schedule);
   document.addEventListener('keydown', (e) => {

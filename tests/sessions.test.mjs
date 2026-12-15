@@ -381,3 +381,75 @@ test('stale switch source is rejected before changing tabs',async()=>{
  await assert.rejects(f.manager.switchTo({destinationId:'b',windowId:1,outgoing:'update',expectedSourceId:'gone'}),/active collection changed/);
  assert.deepEqual(f.tabs,before);
 });
+
+test('latestTimelineRow and appendTimeline deduplicate without db.all, handle fingerprint-less stash rows, and upsert switch rows', async () => {
+  const f = fixture();
+  let allCalls = 0;
+  const meta = new Map();
+  const fastDb = {
+    getState: async () => ({ collections: f.collections, settings: f.settings }),
+    mutate: async (_, transform) => transform({ collections: f.collections }),
+    mutateCollection: async () => ({ changed: false }),
+    all: async () => {
+      allCalls++;
+      return [...f.timeline.values()];
+    },
+    write: async (_, r) => {
+      f.timeline.set(r.id, structuredClone(r));
+    },
+    remove: async (_, id) => {
+      f.timeline.delete(id);
+      meta.delete(id);
+    },
+    latestTimelineRow: async (windowId, collectionId = null) => {
+      const target = collectionId || null;
+      const sorted = [...meta.values()].reverse().sort((a, b) => b.at - a.at);
+      const match = sorted.find(
+        (r) => !r.version && r.windowId === windowId && (r.collectionId || null) === target,
+      );
+      return match ? structuredClone(f.timeline.get(match.id)) : undefined;
+    },
+    appendTimeline: async (row) => {
+      f.timeline.set(row.id, structuredClone(row));
+      meta.delete(row.id);
+      meta.set(row.id, {
+        id: row.id,
+        at: row.at,
+        windowId: row.windowId ?? null,
+        collectionId: row.collectionId ?? null,
+        version: !!row.version,
+      });
+      const sorted = [...meta.values()].reverse().sort((a, b) => b.at - a.at);
+      for (const old of sorted.slice(200)) {
+        f.timeline.delete(old.id);
+        meta.delete(old.id);
+      }
+    },
+  };
+  const ops = {
+    live: async () => f.tabs.filter((t) => t.url.startsWith('https:')).map((t) => ({ ...t })),
+    openLinks: async () => ({ failed: [], groupFailures: [] }),
+    close: async () => {},
+  };
+  const mgr = sessionManager({ browser: f.browser, db: fastDb, ops });
+  const first = await mgr.capture(1);
+  const second = await mgr.capture(1);
+  assert.equal(second.id, first.id);
+  assert.equal(allCalls, 0, 'capture with latestTimelineRow/appendTimeline must not call db.all');
+
+  // A fingerprint-less stash row becomes newest, so the next capture must write a fresh fingerprinted row.
+  await mgr.recordStash({
+    id: 'op-1',
+    collectionId: null,
+    tabs: [f.tabs[0]],
+    closed: [f.tabs[0].id],
+    sourceGroups: [],
+  });
+  const afterStash = await mgr.capture(1);
+  assert.notEqual(afterStash.id, first.id);
+  assert.equal(allCalls, 0);
+
+  // Upserting the same row ID must not double-count in metadata.
+  await fastDb.appendTimeline({ ...afterStash, event: 'close' });
+  assert.equal(meta.size, f.timeline.size);
+});

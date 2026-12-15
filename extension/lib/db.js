@@ -138,6 +138,125 @@ export async function writeIf(store, value, allowed) {
     tx.onabort = () => reject(tx.error || Error('Save interrupted. Try again.'));
   });
 }
+export function timelineEntryMeta(row) {
+  return {
+    id: row.id,
+    at: row.at,
+    windowId: row.windowId ?? null,
+    collectionId: row.collectionId ?? null,
+    version: !!row.version,
+  };
+}
+function syncTimelineMetaInTx(tx, upsertedRows = []) {
+  const history = tx.objectStore('timeline');
+  const stateStore = tx.objectStore('state');
+  let metaLoaded = false, countLoaded = false, storedMeta, totalCount;
+  const finish = (meta) => {
+    // Keep oldest-to-newest order in byId before reversing so same-ms ties prefer the newer write.
+    const byId = new Map([...meta].reverse().map((entry) => [entry.id, entry]));
+    for (const row of upsertedRows) {
+      history.put(row);
+      byId.delete(row.id);
+      byId.set(row.id, timelineEntryMeta(row));
+    }
+    const cutoff = stamp() - 30 * 86400000;
+    const sorted = [...byId.values()].reverse().sort((a, b) => b.at - a.at);
+    const kept = [];
+    for (let i = 0; i < sorted.length; i++) {
+      const entry = sorted[i];
+      if (i >= 200 || entry.at < cutoff) history.delete(entry.id);
+      else kept.push(entry);
+    }
+    stateStore.put({ id: 'timelineMeta', value: kept });
+  };
+  const proceed = () => {
+    if (!metaLoaded || !countLoaded) return;
+    if (Array.isArray(storedMeta) && storedMeta.length === totalCount) {
+      finish(storedMeta);
+      return;
+    }
+    const rebuilt = [];
+    const cursorReq = history.openCursor();
+    cursorReq.onsuccess = () => {
+      const cursor = cursorReq.result;
+      if (!cursor) {
+        finish(rebuilt);
+        return;
+      }
+      rebuilt.push(timelineEntryMeta(cursor.value));
+      cursor.continue();
+    };
+  };
+  const metaReq = stateStore.get('timelineMeta');
+  metaReq.onsuccess = () => {
+    storedMeta = metaReq.result?.value;
+    metaLoaded = true;
+    proceed();
+  };
+  const countReq = history.count();
+  countReq.onsuccess = () => {
+    totalCount = countReq.result;
+    countLoaded = true;
+    proceed();
+  };
+}
+export async function appendTimeline(row) {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(['timeline', 'state'], 'readwrite', { durability: 'strict' });
+    syncTimelineMetaInTx(tx, [row]);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error('Save interrupted. Try again.'));
+  });
+}
+export async function latestTimelineRow(windowId, collectionId = null) {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(['timeline', 'state'], 'readonly');
+    const history = tx.objectStore('timeline');
+    const stateStore = tx.objectStore('state');
+    let metaLoaded = false, countLoaded = false, storedMeta, totalCount, result;
+    const targetCollection = collectionId || null;
+    const proceed = () => {
+      if (!metaLoaded || !countLoaded) return;
+      if (Array.isArray(storedMeta) && storedMeta.length === totalCount) {
+        const match = storedMeta.find(
+          (r) => !r.version && r.windowId === windowId && (r.collectionId || null) === targetCollection,
+        );
+        if (!match) return;
+        const getReq = history.get(match.id);
+        getReq.onsuccess = () => {
+          result = getReq.result;
+        };
+        return;
+      }
+      const allReq = history.getAll();
+      allReq.onsuccess = () => {
+        result = allReq.result
+          .sort((a, b) => b.at - a.at)
+          .find(
+            (r) => !r.version && r.windowId === windowId && (r.collectionId || null) === targetCollection,
+          );
+      };
+    };
+    const metaReq = stateStore.get('timelineMeta');
+    metaReq.onsuccess = () => {
+      storedMeta = metaReq.result?.value;
+      metaLoaded = true;
+      proceed();
+    };
+    const countReq = history.count();
+    countReq.onsuccess = () => {
+      totalCount = countReq.result;
+      countLoaded = true;
+      proceed();
+    };
+    tx.oncomplete = () => resolve(result);
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error('Read interrupted. Try again.'));
+  });
+}
 export async function getState() {
   return migrate((await read('state', 'library'))?.value);
 }
@@ -167,14 +286,9 @@ export async function mutateCollection(label, collectionId, transform, windowId)
         if (state.collections.reduce((n,c)=>n+c.links.length,0)>50000)
           throw Error('Library limit reached: 50,000 links.');
         state.revision++;
-        const history = tx.objectStore('timeline');
-        history.put({id:uid(),at:stamp(),windowId,collectionId,name:before.name,reason:label,snapshot:before,version:true});
-        const rows = history.getAll();
-        rows.onsuccess = () => {
-          rows.result.sort((a,b)=>b.at-a.at).forEach((row,index)=>{
-            if(index>=200 || row.at<stamp()-30*86400000) history.delete(row.id);
-          });
-        };
+        syncTimelineMetaInTx(tx, [
+          {id:uid(),at:stamp(),windowId,collectionId,name:before.name,reason:label,snapshot:before,version:true},
+        ]);
         tx.objectStore('state').put({id:'library',value:state});
         changed = true;
       } catch (error) { reject(error); tx.abort(); }
@@ -218,26 +332,20 @@ export async function mutate(label, transform) {
               JSON.stringify([after.links, after.groups, after.note])
           );
         });
-        for (const c of versions) {
-          tx.objectStore('timeline').put({
-            id: uid(),
-            at: stamp(),
-            windowId: detail?.versionWindowId,
-            collectionId: c.id,
-            name: c.name,
-            reason: label,
-            snapshot: clone(c),
-            version: true,
-          });
-        }
         if (versions.length) {
-          const history = tx.objectStore('timeline');
-          const request = history.getAll();
-          request.onsuccess = () => {
-            const rows = request.result.sort((a, b) => b.at - a.at);
-            for (const [index, row] of rows.entries())
-              if (index >= 200 || row.at < stamp() - 30 * 86400000) history.delete(row.id);
-          };
+          syncTimelineMetaInTx(
+            tx,
+            versions.map((c) => ({
+              id: uid(),
+              at: stamp(),
+              windowId: detail?.versionWindowId,
+              collectionId: c.id,
+              name: c.name,
+              reason: label,
+              snapshot: clone(c),
+              version: true,
+            })),
+          );
         }
         next.revision = before.revision + 1;
         const operation = {
