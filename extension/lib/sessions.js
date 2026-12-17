@@ -31,18 +31,32 @@ export function sessionManager({ browser, db, ops }) {
     for (const r of Object.values(s.parked)) if (await holding(r)) ids.push(r.windowId);
     return ids;
   }
-  async function capture(windowId, { reason = 'Tab session', force = false, sync = true, onChange = () => {} } = {}) {
+  async function writeTimeline(row) {
+    if (typeof db.appendTimeline === 'function') {
+      await db.appendTimeline(row);
+      return;
+    }
+    await db.write('timeline', row);
+  }
+  async function capture(windowId, { reason = 'Tab session', force = false, sync = true, onChange = () => {}, prefetched } = {}) {
     if ((await hiddenWindows()).includes(windowId)) return;
-    const tabs = (await ops.live()).filter((t) => t.windowId === windowId && !t.pinned);
     const s = await state(),
       current = s.active[windowId];
+    const canReuse = !!prefetched && !force && !current;
+    const tabs = canReuse
+      ? prefetched.tabs.filter((t) => t.windowId === windowId && !t.pinned)
+      : (await ops.live(undefined, { windowId })).filter((t) => t.windowId === windowId && !t.pinned);
     if (!tabs.length && !current) return;
-    const groups = await browser.tabGroups.query({ windowId });
-    const snapshot = snapshotTabs(tabs, groups);
+    const groups = canReuse
+      ? prefetched.groups.map((g) => ({ ...g }))
+      : await browser.tabGroups.query({ windowId });
     // Multiple windows must not overwrite each other's version of a collection.
     const owners = Object.values(s.active).filter((x) => x.collectionId === current?.collectionId && x.tracking !== false);
+    const shouldMirror = sync && current && current.tracking !== false && owners.length === 1;
+    let snapshot = null;
     let mirrored = false;
-    if (sync && current && current.tracking !== false && owners.length === 1) {
+    if (shouldMirror) {
+      snapshot = snapshotTabs(tabs, groups);
       const result = await db.mutateCollection('Automatic collection update', current.collectionId, c => {
         if (c.autoUpdate === false) return null;
         const next = mirrorCollection(c, snapshot);
@@ -54,11 +68,18 @@ export function sessionManager({ browser, db, ops }) {
       tabs.map((t) => [t.resourceUrl || t.pendingUrl || t.url, t.groupId, t.title]),
       groups.map((g) => [g.id, g.title, g.color, g.collapsed]),
     ]);
-    const rows = (await db.all('timeline')).sort((a, b) => b.at - a.at);
-    const previous = rows.find(
-      (r) => !r.version && r.windowId === windowId && r.collectionId === (current?.collectionId || null),
-    );
+    let rows = null;
+    let previous;
+    if (typeof db.latestTimelineRow === 'function') {
+      previous = await db.latestTimelineRow(windowId, current?.collectionId || null);
+    } else {
+      rows = (await db.all('timeline')).sort((a, b) => b.at - a.at);
+      previous = rows.find(
+        (r) => !r.version && r.windowId === windowId && r.collectionId === (current?.collectionId || null),
+      );
+    }
     if (!force && previous?.fingerprint === fingerprint) { if(mirrored)onChange(); return previous; }
+    snapshot ||= snapshotTabs(tabs, groups);
     const row = {
       id: uid(),
       at: Date.now(),
@@ -69,10 +90,15 @@ export function sessionManager({ browser, db, ops }) {
       fingerprint,
       snapshot,
     };
-    await db.write('timeline', row);
-    for (const old of [row, ...rows].slice(200)) await db.remove('timeline', old.id);
-    for (const old of rows.filter((r) => r.at < Date.now() - 30 * 86400000))
-      await db.remove('timeline', old.id);
+    if (typeof db.appendTimeline === 'function') {
+      await db.appendTimeline(row);
+    } else {
+      await db.write('timeline', row);
+      rows ||= (await db.all('timeline')).sort((a, b) => b.at - a.at);
+      for (const old of [row, ...rows].slice(200)) await db.remove('timeline', old.id);
+      for (const old of rows.filter((r) => r.at < Date.now() - 30 * 86400000))
+        await db.remove('timeline', old.id);
+    }
     onChange();
     return row;
   }
@@ -141,7 +167,7 @@ export function sessionManager({ browser, db, ops }) {
       .sort((a, b) => b.at - a.at)[0];
     const fallback = destination || retained?.snapshot || latest?.snapshot;
     if (!fallback) throw Error('This collection is no longer available');
-    const source = (await ops.live()).filter((t) => t.windowId === windowId && !t.pinned);
+    const source = (await ops.live(undefined, { windowId })).filter((t) => t.windowId === windowId && !t.pinned);
     if (signal?.aborted) return { cancelled: true };
     let createdCollectionId;
     if(outgoing==='update') {
@@ -167,7 +193,7 @@ export function sessionManager({ browser, db, ops }) {
       // Keep the original window alive when the switcher is running inside a page.
       guard = await browser.tabs.create({ windowId, url: 'about:blank', active: false });
       if (await holding(retained)) {
-        destinationTabs = (await ops.live()).filter(
+        destinationTabs = (await ops.live(undefined, { windowId: retained.windowId })).filter(
           (t) => t.windowId === retained.windowId && retained.tabIds.includes(t.id),
         );
         // An empty holding window means the user closed its pages: fall back to URLs.
@@ -238,7 +264,7 @@ export function sessionManager({ browser, db, ops }) {
         await browser.tabs.remove(retained.markerId).catch(() => {});
       await capture(windowId, { reason: 'Switched to collection', force: true }).catch(() => {});
       const outgoingSnapshot=saved||{id:uid(),at:Date.now(),windowId,collectionId:sourceId,snapshot:snapshotTabs(source)};
-      await db.write('timeline',{...outgoingSnapshot,event:'switch',name:sourceName+' → '+s.active[windowId].name,reason:'Switched collection',operationId:closeOperation?.id,closedTabIds:closeOperation?.closed||[],closedCount:closeOperation?.closed?.length||0,destinationId});
+      await writeTimeline({...outgoingSnapshot,event:'switch',name:sourceName+' → '+s.active[windowId].name,reason:'Switched collection',operationId:closeOperation?.id,closedTabIds:closeOperation?.closed||[],closedCount:closeOperation?.closed?.length||0,destinationId});
       // Keep LeoTabs visible when invoked from the library. Otherwise activate a destination page.
       const visible = await browser.tabs.query({ windowId });
       const libraryTab =
@@ -294,7 +320,7 @@ export function sessionManager({ browser, db, ops }) {
     if (!current || current.collectionId !== collectionId)
       throw Error('This collection is no longer active here');
     const saved=await capture(windowId, { reason: 'Closed collection', force: true });
-    const tabs = (await ops.live()).filter((t) => t.windowId === windowId && !t.pinned);
+    const tabs = (await ops.live(undefined, { windowId })).filter((t) => t.windowId === windowId && !t.pinned);
     const visible = await browser.tabs.query({ windowId });
     if (tabs.length && visible.every((t) => tabs.some((x) => x.id === t.id)))
       await browser.tabs.create({
@@ -310,7 +336,7 @@ export function sessionManager({ browser, db, ops }) {
       const closed = tabs.length ? await ops.close(tabs.map((t) => t.id)) : null;
       if (closed?.skipped?.length || closed?.cancelled)
         throw Error('Some tabs couldn\'t close. Try closing the collection again.');
-      if(saved)await db.write('timeline',{...saved,event:'close',name:'Closed '+current.name,operationId:closed?.id,closedTabIds:closed?.closed||[],closedCount:closed?.closed?.length||0});
+      if(saved)await writeTimeline({...saved,event:'close',name:'Closed '+current.name,operationId:closed?.id,closedTabIds:closed?.closed||[],closedCount:closed?.closed?.length||0});
       return { ...closed, status: 'complete', label: 'Closed ' + current.name };
     } catch (error) {
       // Keep a retryable current collection, but preserve the pre-close snapshot
@@ -351,13 +377,13 @@ export function sessionManager({ browser, db, ops }) {
   }
   async function closeAll(windowId) {
     const saved=await capture(windowId, {reason:'Closed window tabs', force:true, sync:false});
-    const tabs = (await ops.live()).filter(t => t.windowId === windowId && !t.pinned);
+    const tabs = (await ops.live(undefined, { windowId })).filter(t => t.windowId === windowId && !t.pinned);
     const visible = await browser.tabs.query({windowId});
     if (tabs.length && visible.every(t => tabs.some(x => x.id === t.id)))
       await browser.tabs.create({windowId, url:browser.runtime.getURL('app.html'), active:false});
     await forgetWindow(windowId);
     const closed=tabs.length ? await ops.close(tabs.map(t => t.id)) : {status:'complete'};
-    if(saved)await db.write('timeline',{...saved,event:'close',name:'Closed window tabs',operationId:closed?.id,closedTabIds:closed?.closed||[],closedCount:closed?.closed?.length||0});
+    if(saved)await writeTimeline({...saved,event:'close',name:'Closed window tabs',operationId:closed?.id,closedTabIds:closed?.closed||[],closedCount:closed?.closed?.length||0});
     return closed;
   }
   async function setAutoUpdate({ collectionId, windowId, enabled }) {
@@ -398,7 +424,7 @@ export function sessionManager({ browser, db, ops }) {
       if (active.tracking) await capture(Number(id));
   }
   async function saveAsActive({windowId,tabIds}) {
-    const tabs=(await ops.live()).filter(t=>t.windowId===windowId&&!t.pinned);
+    const tabs=(await ops.live(undefined,{windowId})).filter(t=>t.windowId===windowId&&!t.pinned);
     if(!tabs.length||tabs.length!==new Set(tabIds).size||tabs.some(t=>!tabIds.includes(t.id)))throw Error('Select all unpinned tabs in this window to switch after saving');
     await capture(windowId,{reason:'Before saving active collection',force:true});
     const s=await state(),beforeActive=structuredClone(s.active[windowId]||null);
@@ -431,7 +457,7 @@ export function sessionManager({ browser, db, ops }) {
       const snapshot=snapshotTabs(tabs,operation.sourceGroups||[]);
       if(!snapshot.links.length)continue;
       const closedTabIds=(operation.closed||[]).filter(id=>tabs.some(t=>t.id===id));
-      await db.write('timeline',{id:uid(),at:Date.now(),event:'stash',windowId,collectionId:operation.collectionId,name:'Stashed '+snapshot.links.length+' tabs',reason:'Stash tabs',snapshot,operationId:operation.id,closedTabIds,closedCount:closedTabIds.length});
+      await writeTimeline({id:uid(),at:Date.now(),event:'stash',windowId,collectionId:operation.collectionId,name:'Stashed '+snapshot.links.length+' tabs',reason:'Stash tabs',snapshot,operationId:operation.id,closedTabIds,closedCount:closedTabIds.length});
     }
   }
   return { saveAsActive, undoAdoption, capture, switchTo, closeCurrent, closeAll, setAutoUpdate, applyAutoUpdateToOpen, pauseForStash, recordStash, hiddenWindows, list, replaceTab, forgetWindow };
