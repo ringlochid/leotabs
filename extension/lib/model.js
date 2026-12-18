@@ -31,6 +31,7 @@ export function initialState() {
       tabSort: 'position',
       view: 'board',
       previewCapture: false,
+      switcherPreviewCapture: true,
       previewLimitMB: 50,
       currentWindowOnly: true,
       closeAfterStash: true,

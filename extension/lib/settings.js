@@ -18,7 +18,7 @@ export function sanitizeSettings(input = {}, base = initialState().settings) {
     provider: ['openai', 'claude', 'gemini', 'deepseek', 'compatible'],
   }))
     if (values.includes(input[key])) next[key] = input[key];
-  for (const key of ['previewCapture', 'currentWindowOnly', 'closeAfterStash', 'autoGroup', 'autoUpdateDefault', 'regroupExisting'])
+  for (const key of ['previewCapture', 'switcherPreviewCapture', 'currentWindowOnly', 'closeAfterStash', 'autoGroup', 'autoUpdateDefault', 'regroupExisting'])
     if (typeof input[key] === 'boolean') next[key] = input[key];
   for (const key of ['model', 'notionParent'])
     if (input[key] !== undefined) next[key] = text(input[key], 200);

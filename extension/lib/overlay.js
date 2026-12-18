@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { capture, invalidatePreviews } from './previews.js';
+import * as db from './db.js';
 
 const pending = new Map();
 const sessionTabs = new Set();
@@ -29,6 +30,15 @@ export async function openSwitcher(tab, { mode = 'switcher' } = {}) {
   }
 }
 
+async function shouldCaptureOnSwitcher() {
+  if (typeof indexedDB === 'undefined') return true;
+  try {
+    return (await db.getState()).settings.switcherPreviewCapture !== false;
+  } catch {
+    return true;
+  }
+}
+
 async function toggleSwitcher(tab, mode) {
   const context = { token: crypto.randomUUID(), windowId: tab.windowId, mode };
   try {
@@ -47,16 +57,18 @@ async function toggleSwitcher(tab, mode) {
       args: [context],
     });
     if (!result.result) return;
-    // Capture after the toggle check but before mounting. Toggling an existing
-    // overlay off must never cache the overlay as the underlying page.
-    let timer;
-    await Promise.race([
-      mode === 'search' ? Promise.resolve() : capture(tab.id).catch(() => {}),
-      new Promise((resolve) => {
-        timer = setTimeout(resolve, 900);
-      }),
-    ]);
-    clearTimeout(timer);
+    // Capture after the toggle check but before mounting, when enabled in Settings.
+    // Toggling an existing overlay off must never cache the overlay as the underlying page.
+    if (mode !== 'search' && (await shouldCaptureOnSwitcher())) {
+      let timer;
+      await Promise.race([
+        capture(tab.id).catch(() => {}),
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, 900);
+        }),
+      ]);
+      clearTimeout(timer);
+    }
     // A slow compositor capture must not hold the switcher closed or later
     // overwrite this page's cache with the newly mounted overlay.
     invalidatePreviews();

@@ -39,26 +39,32 @@ export function nativeOrganisation({browser,db,ops,sessions}) {
     if(changed)await browser.storage.local.set({neoOrganisationCorrections:corrections.slice(-2000)});
     return corrections.filter(c=>c.scope===scope);
   }
-  async function remember(windowId,scope,ungroupedIds=[]) {
-    const tabs=(await ops.live()).filter(t=>t.windowId===windowId&&!t.pinned).sort((a,b)=>a.index-b.index);
-    const groups=await browser.tabGroups.query({windowId});
+  async function remember(windowId,scope,ungroupedIds=[],snapshot=null) {
+    const tabs=snapshot
+      ? snapshot.tabs.filter(t=>t.windowId===windowId&&!t.pinned).sort((a,b)=>a.index-b.index)
+      : (await ops.live(undefined,{windowId})).filter(t=>t.windowId===windowId&&!t.pinned).sort((a,b)=>a.index-b.index);
+    const groups=snapshot ? snapshot.groups.map(g=>({...g})) : await browser.tabGroups.query({windowId});
     const observed=(await browser.storage.session.get('neoOrganisationObserved')).neoOrganisationObserved||{};
+    const before=JSON.stringify(observed);
     const previous=observedTabs(observed);
     const keep=new Set(ungroupedIds);
     observed[windowId]={scope,tabs:Object.fromEntries(tabs.map(t=>[t.id,{...signature(t,groups),ungroupedByUser:keepUngrouped(t,previous[t.id])||(t.groupId<0&&keep.has(t.id))}]))};
     const ids=new Set((await browser.windows.getAll({windowTypes:['normal']})).map(w=>String(w.id)));
     for(const id of Object.keys(observed))if(!ids.has(id))delete observed[id];
-    await browser.storage.session.set({neoOrganisationObserved:observed});
+    if(JSON.stringify(observed)!==before)await browser.storage.session.set({neoOrganisationObserved:observed});
   }
-  async function run(windowId,{force=false,rulesOnly=false}={}) {
+  async function run(windowId,{force=false,rulesOnly=false,prefetched=null}={}) {
     const state=await db.getState(),active=(await sessions.list()).active;
     const c=state.collections.find(c=>c.id===active[windowId]?.collectionId);
     const scope=scopeFor(active,windowId),policy=policyFor(state,c);
     if(rulesOnly)policy.group='rules';
-    let tabs=(await ops.live()).filter(t=>t.windowId===windowId&&!t.pinned).sort((a,b)=>a.index-b.index);
-    let groups=await browser.tabGroups.query({windowId});
+    let tabs=prefetched
+      ? prefetched.tabs.filter(t=>t.windowId===windowId&&!t.pinned).sort((a,b)=>a.index-b.index)
+      : (await ops.live(undefined,{windowId})).filter(t=>t.windowId===windowId&&!t.pinned).sort((a,b)=>a.index-b.index);
+    let groups=prefetched ? prefetched.groups.map(g=>({...g})) : await browser.tabGroups.query({windowId});
+    let mutated=false;
     const corrections=await observe(windowId,tabs,groups,scope);
-    if(!force&&!policy.automatic&&state.settings.autoGroup===false){await remember(windowId,scope);return {policy,corrections,scope};}
+    if(!force&&!policy.automatic&&state.settings.autoGroup===false){await remember(windowId,scope,[],{tabs,groups});return {policy,corrections,scope,mutated:false,snapshot:{tabs,groups}};}
     if(state.settings.autoGroup!==false) {
       const buckets=new Map();
       const stored=(await browser.storage.session.get('neoGroupKeys')).neoGroupKeys||{},owned=stored[windowId]||{};
@@ -72,42 +78,49 @@ export function nativeOrganisation({browser,db,ops,sessions}) {
         const targetKey=rule.siteKey||'rule:'+name;
         if(!buckets.has(targetKey))buckets.set(targetKey,{name,rule,key:targetKey,tabs:[]});buckets.get(targetKey).tabs.push(tab);
       }
+      const storedBefore=JSON.stringify(stored);
       for(const bucket of buckets.values()) {
         const name=bucket.name;
+        const existing=groups.find(g=>g.title===name&&(!bucket.rule.siteKey||tabs.filter(t=>t.groupId===g.id).every(t=>website(t.resourceUrl||t.url)?.key===bucket.rule.siteKey)));
+        // A lone newly eligible tab does not need a new browser group; skip live
+        // per-tab validation when no compatible group exists and < 2 candidates qualify.
+        if(!existing&&bucket.tabs.length<2)continue;
         const valid=[];
         for(const t of bucket.tabs) {const now=await browser.tabs.get(t.id).catch(()=>null);if(now&&now.windowId===windowId&&!now.pinned&&now.groupId===t.groupId&&now.url===t.url)valid.push(t.id);}
         if(!valid.length)continue;
-        const existing=groups.find(g=>g.title===name&&(!bucket.rule.siteKey||tabs.filter(t=>t.groupId===g.id).every(t=>website(t.resourceUrl||t.url)?.key===bucket.rule.siteKey)));
-        // A lone newly eligible tab does not need a new browser group.
         if(!existing&&valid.length<2)continue;
         const id=await browser.tabs.group({tabIds:valid,...(existing?{groupId:existing.id}:{createProperties:{windowId}})});
+        mutated=true;
         if(!existing){const color=bucket.rule.color&&bucket.rule.color!=='random'?nativeColor(bucket.rule.color):variedColour(groups.map(g=>g.color));await browser.tabGroups.update(id,{title:name,color});groups.push({id,title:name,color});}
         owned[id]=bucket.key;
       }
       stored[windowId]=Object.fromEntries(Object.entries(owned).filter(([id])=>groups.some(g=>g.id===Number(id))));
-      await browser.storage.session.set({neoGroupKeys:stored});
+      if(JSON.stringify(stored)!==storedBefore)await browser.storage.session.set({neoGroupKeys:stored});
     }
-    if(!force&&!policy.automatic){await remember(windowId,scope);return {policy,corrections,scope};}
-    tabs=(await ops.live()).filter(t=>t.windowId===windowId&&!t.pinned).sort((a,b)=>a.index-b.index);
-    groups=await browser.tabGroups.query({windowId});
+    if(!force&&!policy.automatic){await remember(windowId,scope,[],mutated?null:{tabs,groups});return {policy,corrections,scope,mutated,snapshot:mutated?null:{tabs,groups}};}
+    if(mutated) {
+      tabs=(await ops.live(undefined,{windowId})).filter(t=>t.windowId===windowId&&!t.pinned).sort((a,b)=>a.index-b.index);
+      groups=await browser.tabGroups.query({windowId});
+    }
     if(policy.groupName==='template')for(const group of groups) {
       const members=tabs.filter(t=>t.groupId===group.id);
       if(members.length&&isGenericName(group.title)&&!corrections.some(x=>members.some(t=>(t.resourceUrl||t.url)===x.url)&&x.manualName))
-        await browser.tabGroups.update(group.id,{title:templateName(policy.groupTemplate,members,{name:group.title})});
+        {await browser.tabGroups.update(group.id,{title:templateName(policy.groupTemplate,members,{name:group.title})});mutated=true;}
     }
     if(c&&policy.collectionName==='template'&&!c.manualName&&isGenericName(c.name)) {
       const name=templateName(policy.collectionTemplate,tabs,{name:c.name,space:state.spaces.find(s=>s.id===c.spaceId)?.name||''});
-      if(name!==c.name)await db.mutate('Automatic collection name',s=>{const target=s.collections.find(x=>x.id===c.id);if(!target||target.name!==c.name||target.manualName)return {unchanged:true};target.name=name;});
+      if(name!==c.name){await db.mutate('Automatic collection name',s=>{const target=s.collections.find(x=>x.id===c.id);if(!target||target.name!==c.name||target.manualName)return {unchanged:true};target.name=name;});mutated=true;}
     }
-    if(!corrections.some(c=>c.orderLocked))await orderNative(browser,tabs,groups,policy,state.settings.rules);
-    await remember(windowId,scope);
-    return {policy,corrections,scope};
+    if(!corrections.some(c=>c.orderLocked)&&await orderNative(browser,tabs,groups,policy,state.settings.rules))mutated=true;
+    await remember(windowId,scope,[],mutated?null:{tabs,groups});
+    return {policy,corrections,scope,mutated,snapshot:mutated?null:{tabs,groups}};
   }
   return {run,remember};
 }
 
 export async function orderNative(browser,tabs,groups,policy,rules,ai={}) {
-  if(!tabs.length||(policy.tabOrder==='manual'&&policy.groupOrder==='manual'))return;
+  if(!tabs.length||(policy.tabOrder==='manual'&&policy.groupOrder==='manual'))return false;
+  let moved=false;
   const rank=(items,mode,options,ids)=>mode==='ai'&&ids
     ? [...items].sort((a,b)=>(ids.indexOf(options.id(a))<0?Infinity:ids.indexOf(options.id(a)))-(ids.indexOf(options.id(b))<0?Infinity:ids.indexOf(options.id(b))))
     :rankItems(items,mode,rules,options);
@@ -128,13 +141,14 @@ export async function orderNative(browser,tabs,groups,policy,rules,ai={}) {
     const members=rank(block.links,policy.tabOrder,{id:t=>t.id},ai.tabIds);
     if(block.groupId>=0) {
       const current=await browser.tabs.query({groupId:block.groupId});
-      if(Math.min(...current.map(t=>t.index))!==index)await browser.tabGroups.move(block.groupId,{index});
+      if(Math.min(...current.map(t=>t.index))!==index){await browser.tabGroups.move(block.groupId,{index});moved=true;}
     }
     for(const tab of members) {
       const current=await browser.tabs.get(tab.id);
       if(current.windowId!==tab.windowId||current.pinned||current.url!==tab.url)throw Error('Tabs changed while arranging.');
-      if(current.index!==index)await browser.tabs.move(tab.id,{index});
+      if(current.index!==index){await browser.tabs.move(tab.id,{index});moved=true;}
       index++;
     }
   }
+  return moved;
 }

@@ -49,3 +49,64 @@ test('tabs left independent by an explicit arrangement stay independent after na
   a.url='https://new.example/a';b.url='https://new.example/b';
   await f.organiser().run(1);assert.equal(a.groupId,-1);assert.equal(b.groupId,-1);
 });
+
+test('singleton buckets without an existing group skip per-tab tabs.get validation and unchanged remember skips writes',async()=>{
+  const state=initialState(), tabs=[], groups=[], session={}, local={};
+  let tabGets=0, tabGroups=0, sessionSets=0;
+  const area=(store,count)=>({
+    get:async key=>({[key]:structuredClone(store[key])}),
+    set:async value=>{if(count)sessionSets++;Object.assign(store,structuredClone(value));},
+  });
+  const browser={
+    storage:{session:area(session,true),local:area(local,false)},
+    windows:{getAll:async()=>[{id:1}]},
+    tabs:{
+      get:async id=>{tabGets++;return structuredClone(tabs.find(t=>t.id===id));},
+      group:async({tabIds,groupId})=>{
+        tabGroups++;
+        if(groupId===undefined){groupId=groups.length+1;groups.push({id:groupId,windowId:1,title:'',color:'blue'});}
+        for(const t of tabs)if(tabIds.includes(t.id))t.groupId=groupId;
+        return groupId;
+      },
+    },
+    tabGroups:{query:async({windowId})=>structuredClone(groups.filter(g=>g.windowId===windowId)),update:async(id,values)=>Object.assign(groups.find(g=>g.id===id),values)},
+  };
+  for(let i=1;i<=50;i++) tabs.push({id:i,url:`https://site-${i}.example/page`,title:`Site ${i}`,windowId:1,index:i-1,groupId:-1,pinned:false});
+  const org=nativeOrganisation({browser,db:{getState:async()=>state},ops:{live:async()=>structuredClone(tabs)},sessions:{list:async()=>({active:{}})}});
+  await org.run(1);
+  assert.equal(tabGets,0,'singleton buckets without an existing group must not call tabs.get');
+  assert.equal(tabGroups,0);
+  const writesAfterFirst=sessionSets;
+  await org.run(1);
+  assert.equal(tabGets,0);
+  assert.equal(sessionSets,writesAfterFirst,'unchanged observation must not rewrite storage.session');
+});
+
+test('run() after auto-grouping re-queries for remember() and does not poison neoOrganisationCorrections',async()=>{
+  const state=initialState(), tabs=[], groups=[], session={}, local={};
+  const area=store=>({get:async key=>({[key]:structuredClone(store[key])}),set:async value=>Object.assign(store,structuredClone(value))});
+  const browser={
+    storage:{session:area(session),local:area(local)},
+    windows:{getAll:async()=>[{id:1}]},
+    tabs:{
+      get:async id=>structuredClone(tabs.find(t=>t.id===id)),
+      group:async({tabIds,groupId})=>{
+        if(groupId===undefined){groupId=groups.length+1;groups.push({id:groupId,windowId:1,title:'',color:'blue',collapsed:false});}
+        for(const t of tabs)if(tabIds.includes(t.id))t.groupId=groupId;
+        return groupId;
+      },
+    },
+    tabGroups:{query:async({windowId})=>structuredClone(groups.filter(g=>g.windowId===windowId)),update:async(id,values)=>Object.assign(groups.find(g=>g.id===id),values)},
+  };
+  tabs.push(
+    {id:1,url:'https://example.com/1',title:'Ex 1',windowId:1,index:0,groupId:-1,pinned:false},
+    {id:2,url:'https://example.com/2',title:'Ex 2',windowId:1,index:1,groupId:-1,pinned:false},
+  );
+  const org=nativeOrganisation({browser,db:{getState:async()=>state},ops:{live:async()=>structuredClone(tabs)},sessions:{list:async()=>({active:{}})}});
+  const r1=await org.run(1,{prefetched:{tabs:structuredClone(tabs),groups:structuredClone(groups)}});
+  assert.equal(r1.mutated,true);
+  assert.equal(r1.snapshot,null);
+  const r2=await org.run(1,{prefetched:{tabs:structuredClone(tabs),groups:structuredClone(groups)}});
+  assert.equal(r2.mutated,false);
+  assert.deepEqual(local.neoOrganisationCorrections||[],[]);
+});

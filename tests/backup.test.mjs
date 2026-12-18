@@ -54,9 +54,17 @@ test('library backup preserves preferences/timestamps with built-in rules and ex
   assert(!read.recovery[0].before);
 });
 test('empty library backup roundtrips saved preferences', () => {
-  const result = parseImport(backupExport(initialState()));
+  const state = initialState();
+  assert.equal(state.settings.previewCapture, false);
+  assert.equal(state.settings.switcherPreviewCapture, true);
+  state.settings.switcherPreviewCapture = false;
+  const result = parseImport(backupExport(state));
   assert.equal(result.collections.length, 0);
-  assert(result.settings);
+  assert.equal(result.settings.switcherPreviewCapture, false);
+  // Legacy backups without switcherPreviewCapture keep it enabled by default.
+  const legacy = JSON.parse(backupExport(state));
+  delete legacy.settings.switcherPreviewCapture;
+  assert.equal(parseImport(JSON.stringify(legacy)).settings.switcherPreviewCapture, true);
 });
 test('new LeoTabs exports and existing Neo backups preserve content and settings', () => {
   const state=initialState();

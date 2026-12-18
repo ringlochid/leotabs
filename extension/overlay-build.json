@@ -7,7 +7,7 @@
   "lib/organisation.js": "2c2731524d142307471d6aa2c90e3c131325e7fe73fa66d71e00f49b52ced27b",
   "lib/arrange.js": "70b720dc272990695056eacaf264afdeef403ecec192daca1aee7c956b1874aa",
   "lib/providers.js": "3de8f93f40f5c13a2f165fd769f7508e10bf67a5f5fc9e13d6922038c640c69d",
-  "lib/model.js": "dde51cf24224be35165d667da3f713ad99c0654a46351bfa79cd79b019eaf1a5",
+  "lib/model.js": "2b95ee961737308e098218029ff0df913feb6e75c78af27b5b5b4544ee706f7c",
   "lib/version.js": "959a48b595075cc32ddd9fb15e0bf047011dec1a36d0d030df8b64085256c197",
   "ui/raster.js": "4615461f6e59db342c69afa9b93566a67e9c2e64f59fbb7ab5568745f7c52b76",
   "ui/shared.js": "c9b76aadcc6d197f2278e9bf56c8b2d7bcd785db94c00d42cdaf32a78ef063fb",
@@ -15,15 +15,15 @@
   "lib/search.js": "380577efc9b9ff7c21f0b81f61a28ece5218b7c462d33a564f15cc220f01d8fb",
   "ui/search-controller.js": "18f0baed10f6245303ccaef3acac0085728dc30902555424aa0376a3e2ee7eb3",
   "lib/integrations.js": "8e4a6787459b7d1d57c68d470202167c4890d885609e5dbabff046cd105195d1",
-  "lib/settings.js": "be90a7de1b0a0dd5a7b71d8bdeab24a447a50c0d29beba7b8f600231e0997bab",
+  "lib/settings.js": "bed0171004af0b1df66e20c0cdf9737ec01a867b361d909aa36027ba68000cff",
   "lib/portable.js": "c6e105b679cc6e7dcdf789e17d38023128cdf870d74488760fdc60e06747638b",
   "ui/link-picker.js": "595e189addc8e39bb0989dcae99e53a40a5def1798dc32605d965150b5c1d8b3",
-  "ui/action-dialogs.js": "baeadd16af9e00223c85c3e58732bf4ebe2f31e0624badd4b0793a8005e72724",
+  "ui/action-dialogs.js": "48b57c005a4fd54bd22d3b75d29e9539dbfbe6d380653bdc187cfacdfde68ff0",
   "ui/session-list.js": "b426dab59e0487c09eaa9d7c1fe51a114193dad6833457875db89d7e36d6646e",
   "ui/tab-tools.js": "5bfc5f155d9cf86b81ebe835071ef13a866957f311de64157c397c960114a07a",
   "ui/alt-key.js": "6cc9284dcb560df1a8c36e2b05aed1426d498e04aa8741060db657fa94cac373",
   "ui/quick.js": "8de868f642cc8dab171f61922fdb0f9d65142bc36e6bffce1c65ef4c9be2579f",
   "ui/styles.css": "6ad0177f19fd3ef658b0d72010048cee358a765a350d77a3697fe46840e24245",
   "ui/overlay-entry.js": "15e3401063de55c550eb23ee7d50e7c848a50bdc92fef9df5dd358d24388c338",
-  "overlay.js": "bccc6bceeccdb3626286f3f0b5be3095fd780710e1211aa98c5e449220ef6a07"
+  "overlay.js": "979387eea03767942cdedc26a2f75910a4942f033bf5a79dbfa7c86228c332c1"
 }

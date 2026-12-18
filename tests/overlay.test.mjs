@@ -97,3 +97,148 @@ test('Alt+Q closes the owned fallback popup without affecting its source window'
     delete globalThis.chrome;
   }
 });
+
+test('openSwitcher reads saved switcherPreviewCapture setting without override', async (t) => {
+  const stores = new Map();
+  const originalIDB = globalThis.indexedDB;
+  const fakeDB = {
+    objectStoreNames: { contains: (name) => stores.has(name) },
+    createObjectStore: (name) => {
+      if (!stores.has(name)) stores.set(name, new Map());
+      return {};
+    },
+    onversionchange: null,
+    close() {},
+    transaction(names) {
+      const list = Array.isArray(names) ? names : [names];
+      let pending = 0, finished = false;
+      const tx = {
+        error: null,
+        oncomplete: null,
+        onabort: null,
+        onerror: null,
+        abort() {},
+        objectStore(name) {
+          if (!list.includes(name)) throw Error('Store not in tx: ' + name);
+          const map = stores.get(name);
+          const wrap = (fn) => {
+            pending++;
+            const req = { result: undefined, error: null, onsuccess: null, onerror: null };
+            queueMicrotask(() => {
+              pending--;
+              req.result = fn();
+              req.onsuccess?.({ target: req });
+              if (!finished && pending === 0) {
+                finished = true;
+                queueMicrotask(() => tx.oncomplete?.({ target: tx }));
+              }
+            });
+            return req;
+          };
+          return {
+            get: (key) => wrap(() => structuredClone(map.get(key))),
+            getAll: () => wrap(() => [...map.values()].map((v) => structuredClone(v))),
+            put: (value) => wrap(() => {
+              map.set(value.id, structuredClone(value));
+              return value.id;
+            }),
+            delete: (key) => wrap(() => { map.delete(key); }),
+            openCursor: () => {
+              const req = { result: null, onsuccess: null, onerror: null };
+              queueMicrotask(() => req.onsuccess?.({ target: req }));
+              return req;
+            },
+          };
+        },
+      };
+      return tx;
+    },
+  };
+  globalThis.indexedDB = {
+    open() {
+      const req = { result: fakeDB, error: null, onupgradeneeded: null, onsuccess: null, onerror: null, transaction: null };
+      queueMicrotask(() => {
+        for (const n of ['state', 'journal', 'previews', 'parked', 'journalMeta', 'closed', 'timeline', 'favicons']) {
+          if (!stores.has(n)) stores.set(n, new Map());
+        }
+        req.transaction = fakeDB.transaction(['state', 'journal', 'journalMeta', 'closed', 'timeline']);
+        req.onupgradeneeded?.({ target: req });
+        req.onsuccess?.({ target: req });
+      });
+      return req;
+    },
+  };
+  const db = await import('../extension/lib/db.js');
+  let captureCalls = 0, mounts = 0;
+  globalThis.chrome = {
+    tabs: {
+      get: async () => ({ active: true, incognito: false, windowId: 1, url: 'https://example.com/' }),
+      captureVisibleTab: () => {
+        captureCalls++;
+        return new Promise(() => {}); // Stall if invoked to verify skip avoids 900ms wait.
+      },
+    },
+    storage: { session: { set: async () => {}, remove: async () => {} } },
+    scripting: {
+      executeScript: async (options) => {
+        if (options.func) return [{ result: options.func(...options.args), documentId: 'doc' }];
+        mounts++;
+        return [];
+      },
+    },
+  };
+  t.after(() => {
+    fakeDB.onversionchange?.();
+    if (originalIDB === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = originalIDB;
+    delete globalThis.chrome;
+    delete globalThis.__neoOverlayContext;
+    delete globalThis.__neoCloseOverlay;
+  });
+
+  // 1. Saved setting switcherPreviewCapture = false skips capture and 900ms wait,
+  // while existing cached previews remain readable.
+  const cachedBlob = new Blob([new Uint8Array([1, 2, 3])], { type: 'image/webp' });
+  await db.write('previews', {
+    id: 'https://example.com/',
+    blob: cachedBlob,
+    bytes: cachedBlob.size,
+    width: 64,
+    height: 48,
+    at: Date.now(),
+  });
+  await db.mutate('Disable switcher preview capture', (s) => {
+    s.settings.previewCapture = false;
+    s.settings.switcherPreviewCapture = false;
+  });
+  const startOff = Date.now();
+  await openSwitcher({ id: 7, windowId: 1 });
+  const elapsedOff = Date.now() - startOff;
+  assert.equal(captureCalls, 0, 'captureVisibleTab must not be called when switcherPreviewCapture is false');
+  assert.equal(mounts, 1);
+  assert(elapsedOff < 300, `Expected immediate mount without 900ms wait, got ${elapsedOff}ms`);
+  const { preview } = await import('../extension/lib/previews.js');
+  const cached = await preview('https://example.com/');
+  assert(cached?.data.startsWith('data:image/webp;base64,'), 'existing cached preview must still be returned when switcher capture is off');
+
+  // 2. Saved setting switcherPreviewCapture = true (default, even with previewCapture = false) runs capture.
+  delete globalThis.__neoOverlayContext;
+  delete globalThis.__neoCloseOverlay;
+  await db.mutate('Enable switcher preview capture', (s) => {
+    s.settings.previewCapture = false;
+    s.settings.switcherPreviewCapture = true;
+  });
+  globalThis.chrome.tabs.captureVisibleTab = async () => {
+    captureCalls++;
+    throw Error('stop after invoking capture');
+  };
+  const realNow = Date.now;
+  Date.now = () => realNow() + 2000;
+  try {
+    await openSwitcher({ id: 8, windowId: 1 });
+  } finally {
+    Date.now = realNow;
+  }
+  assert.equal(captureCalls, 1, 'captureVisibleTab must be invoked when switcherPreviewCapture is true');
+  assert.equal(mounts, 2);
+});

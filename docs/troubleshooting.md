@@ -38,7 +38,7 @@ If the problem persists, report the source/target positions and whether it survi
 
 A page must have an eligible active-page capture; LeoTabs does not load background pages merely to create previews. Private or protected pages may not be captured. Try Clear previews and reopen the visual switcher on a normal page. Automatic previews need their optional access.
 
-Turning off automatic previews does not disable capture when you explicitly open the visual switcher. [Preview controls](settings-privacy.md).
+Turning off automatic previews does not disable capture when you explicitly open the visual switcher; turn off **Capture a preview when opening the Switcher** in [Preview controls](settings-privacy.md) if you want to disable that too.
 
 ## AI or Notion fails
 

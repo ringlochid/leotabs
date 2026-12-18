@@ -27,7 +27,7 @@ export async function checkDialogPolish({app,rpc,results,out,delay}) {
       await capture(`export-${theme}-${width}`);
       await openSettings('Privacy & permissions');
       await capture(`privacy-${theme}-${width}`);
-      assert(await app.evaluate(`document.querySelectorAll('.dialog-setting-row').length===4 && !document.querySelector('dialog').textContent.includes('No account') && !document.querySelector('dialog').textContent.includes('Export & backup')`));
+      assert(await app.evaluate(`document.querySelectorAll('.dialog-setting-row').length===5 && !document.querySelector('dialog').textContent.includes('No account') && !document.querySelector('dialog').textContent.includes('Export & backup')`));
       if(width===1440)assert(await app.evaluate(`(()=>{const xs=[...document.querySelectorAll('.dialog-setting-row>button')].map(b=>b.getBoundingClientRect().left);return Math.max(...xs)-Math.min(...xs)<1})()`));
     }
   }
@@ -37,6 +37,12 @@ export async function checkDialogPolish({app,rpc,results,out,delay}) {
   await click('Revoke access');
   await wait(()=>app.evaluate(`document.querySelector('[aria-label="Enable browser history search"]').textContent==='Enable'`));
   assert.equal((await rpc('load')).state.settings.previewCapture,false);
+  assert.equal((await rpc('load')).state.settings.switcherPreviewCapture,true);
+  await app.evaluate(`document.querySelector('[aria-label="Capture a preview when opening the Switcher"]').click()`);
+  await wait(async()=>(await rpc('load')).state.settings.switcherPreviewCapture===false);
+  assert.equal((await rpc('load')).state.settings.previewCapture,false);
+  await app.evaluate(`document.querySelector('[aria-label="Capture a preview when opening the Switcher"]').click()`);
+  await wait(async()=>(await rpc('load')).state.settings.switcherPreviewCapture===true);
   await openImport();await app.evaluate(`document.querySelector('dialog summary').click()`);
   const file=path.join(out,'import-fixture.md');await fs.writeFile(file,'# Imported reading\n- [Example](https://example.org/)\n');
   const doc=await app.send('DOM.getDocument');
